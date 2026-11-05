@@ -17,11 +17,15 @@ function badNode(nodes: Record<string, FlowNode>, prefix: string, registry: Node
   return undefined;
 }
 
-/** Why this log/flow cannot run in this slice (logs with step work are rejected until step replay lands), or undefined. */
-export function unrunnable(flow: Flow | undefined, state: RunState, registry: NodeRegistry): string | undefined {
-  if (!flow) return 'run has no flow';
+export type Unrunnable = { reason: 'internal' | 'budget'; message: string; node?: string };
+
+/** Why this log/flow cannot run, or undefined: no flow, an unrunnable node, or a frame instance that breached its budget (not resumable). */
+export function unrunnable(flow: Flow | undefined, state: RunState, registry: NodeRegistry): Unrunnable | undefined {
+  if (!flow) return { reason: 'internal', message: 'run has no flow' };
   const bad = badNode(flow.nodes, '', registry);
-  if (bad !== undefined) return bad;
-  if ([...state.nodes.values()].some((n) => n.started > 0)) return 'log already holds step work; resume of steps lands in engine-core slice 5';
+  if (bad !== undefined) return { reason: 'internal', message: bad };
+  for (const [id, f] of state.frames) {
+    if ([...f.active.values()].some((i) => i.breached)) return { reason: 'budget', node: id, message: `frame "${id}" breached its budget; the run is not resumable` };
+  }
   return undefined;
 }

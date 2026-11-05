@@ -83,7 +83,7 @@ export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
   if (rec.fenced) return { status: 'fenced' };
   const flow = state.flow;
   const problem = unrunnable(flow, state, registry);
-  if (problem !== undefined || !flow) return finish({ status: 'failed', reason: 'internal', message: problem ?? 'run has no flow' });
+  if (problem !== undefined || !flow) return finish({ status: 'failed', ...(problem ?? { reason: 'internal', message: 'run has no flow' }) });
 
   const { work } = createRunScope({
     runId,

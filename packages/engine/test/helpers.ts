@@ -1,5 +1,6 @@
-import type { EventStore, LoopworkEvent, MemoryStore } from '@loopwork/eventlog';
+import { MemoryStore, type EventStore, type LoopworkEvent, type NewEvent } from '@loopwork/eventlog';
 import { flow, type Edge, type Flow, type FlowNode, type Frame, type JsonValue } from '@loopwork/graph';
+import { executeRun, type NodeRegistry, type RunOutcome } from '../src/index.js';
 
 const any = {};
 
@@ -152,4 +153,44 @@ export function stepCounts(events: LoopworkEvent[]): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const e of events) if (e.type === 'StepSucceeded') counts[e.node] = (counts[e.node] ?? 0) + 1;
   return counts;
+}
+
+/** Seeded PRNG (mulberry32): the same seed always yields the same sequence in [0, 1). */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Cut and resume: copies the first `k` events (seq 1..k) of `events` into a fresh MemoryStore as run `r` and resumes it
+ * with `executeRun` (`expectedSeq = k`, worker `resume`). Returns the outcome, the full re-read log and the store.
+ */
+export async function resumeFrom(
+  events: LoopworkEvent[],
+  k: number,
+  wf: Flow,
+  registry: NodeRegistry,
+  o: { flush?: { maxEvents: number; maxMs: number }; signal?: AbortSignal } = {},
+): Promise<{ outcome: RunOutcome; events: LoopworkEvent[]; store: MemoryStore }> {
+  const store = new MemoryStore();
+  const first = events[0];
+  if (first?.type !== 'RunCreated') throw new Error('resumeFrom: the log must start with RunCreated');
+  await store.create('r', { type: 'RunCreated', flow: wf, ...(first.input !== undefined && { input: first.input }), createdBy: first.createdBy });
+  if (k > 1) await store.append('r', events.slice(1, k) as NewEvent[], { expectedSeq: 1 });
+  const outcome = await executeRun({
+    runId: 'r',
+    store,
+    registry,
+    signal: o.signal ?? new AbortController().signal,
+    workerId: 'resume',
+    expectedSeq: k,
+    ...(o.flush && { flush: o.flush }),
+  });
+  return { outcome, events: await eventsOf(store, 'r'), store };
 }

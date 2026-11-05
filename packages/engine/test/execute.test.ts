@@ -192,7 +192,7 @@ describe('executeRun', () => {
       expect(events.at(-1)).toMatchObject({ type: 'RunFailed', message: expect.stringMatching(/"m".*nope/) });
     });
 
-    it('a log that already holds step work fails as internal (step resume is slice 5)', async () => {
+    it('a log that already holds step work is resumed to completion (resume replaced the slice-4 rejection)', async () => {
       const wf = pipelineFlow({ count: 2 });
       const store = new MemoryStore();
       await startRun(store, 'r', wf);
@@ -206,10 +206,16 @@ describe('executeRun', () => {
         ],
         { expectedSeq: 1 },
       );
-      const { outcome } = await run(wf, { store, expectedSeq: lastSeq });
+      const { outcome, events } = await run(wf, { store, expectedSeq: lastSeq });
 
-      expect(outcome).toMatchObject({ status: 'failed', reason: 'internal' });
-      expect(outcome.status === 'failed' && outcome.message).toMatch(/resume/i);
+      expect(outcome).toEqual({ status: 'succeeded' });
+      expect(events.at(-1)?.type).toBe('RunSucceeded');
+      // the committed step is not run again: its single StepStarted/StepSucceeded stay, and only the second item is processed
+      expect(events.filter((e) => e.type === 'StepStarted' && e.node === 'm' && e.itemId === 'src.out#0')).toHaveLength(1);
+      expect(events.filter((e) => e.type === 'StepSucceeded' && e.node === 'm' && e.itemId === 'src.out#0')).toHaveLength(1);
+      expect(events.filter((e) => e.type === 'ItemEmitted' && e.itemId === 'src.out#0')).toHaveLength(1);
+      expect(stepCounts(events)).toEqual({ m: 2, snk: 1 }); // the committed step had no outputs, so the sink never sees item 0
+      expect(foldRun(events).nodes.get('m')?.inFlight.size).toBe(0);
     });
 
     it('a second executeRun on a finished run returns its status and appends nothing', async () => {

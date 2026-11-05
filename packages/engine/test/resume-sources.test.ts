@@ -165,12 +165,14 @@ describe('resume: sources', () => {
     expect(count(events, 'ItemEmitted')).toBe(2);
   });
 
-  it('resume: a log that already holds step work is still rejected until step replay lands', async () => {
-    const { registry } = setup([0, 1]);
+  it('resume: a log that already holds step work (an in-flight step) is replayed, not rejected', async () => {
+    const { registry, seen } = setup([0, 1]);
     const { outcome, events } = await resume([...emitted([0]), { type: 'StepStarted', node: 'm', itemId: 'src.out#0', attempt: 1 }], registry);
 
-    expect(outcome).toMatchObject({ status: 'failed', reason: 'internal' });
-    expect(outcome.status === 'failed' && outcome.message).toContain('step work');
-    expect(events.at(-1)).toMatchObject({ type: 'RunFailed', reason: 'internal' });
+    expect(outcome).toEqual({ status: 'succeeded' });
+    expect([...seen].sort()).toEqual([0, 1]); // the interrupted item is re-run and reaches the sink once
+    const attempts = events.flatMap((e) => (e.type === 'StepStarted' && e.node === 'm' && e.itemId === 'src.out#0' ? [e.attempt] : []));
+    expect(attempts).toEqual([1, 2]); // the crashed attempt, then the resumed one
+    expect(events.at(-1)).toMatchObject({ type: 'RunSucceeded' });
   });
 });

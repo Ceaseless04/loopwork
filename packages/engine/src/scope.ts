@@ -5,7 +5,7 @@ import type { Recorder } from './recorder.js';
 import type { Item, NodeKind, NodeRegistry, StepContext } from './registry.js';
 import { backoffMs, runInstance, sleep, type Instance, type RetryScope } from './frames.js';
 import { runLoopInstance } from './loops.js';
-import { replaySource, type ResumePlan } from './resume.js';
+import { decide, replaySource, type ResumePlan } from './resume.js';
 import { chain, createLimiter, runHeld, runPool, type Limiter } from './scheduler.js';
 
 /** Run-wide state shared by every scope: one abort signal, recorder, global limiter and channel set. */
@@ -197,7 +197,16 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
             concurrency: eff,
             limiter: stepLimiter,
             signal,
-            handle: (item) => runStep(item, 1),
+            handle: async (item) => {
+              const d = decide(env.plan, sid, item.itemId);
+              if (d.kind === 'run') return runStep(item, d.attempt);
+              return async () => {
+                for (const o of d.outputs) {
+                  if (signal.aborted) return;
+                  await sendTo(`${sid}.out`, { itemId: o.itemId, value: o.value });
+                }
+              };
+            },
           }).then(() => releaseOutputs(sid)),
         );
       } else {
