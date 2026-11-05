@@ -1,5 +1,5 @@
 import { createHash, type Hash } from 'node:crypto';
-import { applyEvent, emptyRunState, type EventStore, type RunState } from '@loopwork/eventlog';
+import { applyEvent, emptyRunState, type EventStore, type NewEvent, type RunState } from '@loopwork/eventlog';
 import type { JsonValue } from '@loopwork/graph';
 
 export type Output = { port: string; itemId: string; value: JsonValue };
@@ -111,4 +111,54 @@ export function decide(plan: ResumePlan, node: string, itemId: string): Decision
   if (plan.state.committed.has(planKey(node, itemId))) return { kind: 'skip', outputs: plan.outputs.get(planKey(node, itemId)) ?? [] };
   const started = plan.state.nodes.get(node)?.inFlight.get(itemId);
   return { kind: 'run', attempt: started === undefined ? 1 : started + 1 };
+}
+
+/**
+ * Runs one source: the first `count` items the log holds for it are replayed (delivered, not re-logged) and their running sha must match the log's;
+ * the rest are logged write-ahead, then delivered.
+ */
+export async function replaySource(
+  sid: string,
+  open: () => AsyncIterable<JsonValue>,
+  io: {
+    plan: ResumePlan;
+    signal: AbortSignal;
+    ready(): Promise<void>;
+    sendTo(item: { itemId: string; value: JsonValue }): Promise<void>;
+    emit(e: NewEvent): void;
+    fail(reason: 'step' | 'internal', message: string, node?: string): void;
+  },
+): Promise<void> {
+  const { plan, signal, ready, sendTo, emit } = io;
+  const logged = plan.sources.get(sid);
+  const total = logged?.count ?? 0;
+  const done = plan.state.sourcesCompleted.has(sid);
+  const h = createHash('sha256');
+  const diverged = (why: string): void => io.fail('internal', `source "${sid}" is not deterministic: ${why}`, sid);
+  let count = 0;
+  try {
+    for await (const value of open()) {
+      if (count < total) {
+        canonicalHash(h, value);
+        const itemId = `${sid}.out#${count++}`;
+        // Trade-off: a divergence is only detected at the N-th item, so items before it may already be delivered.
+        if (count === total && h.copy().digest('hex') !== logged?.sha) return diverged('items differ from the logged run');
+        if (signal.aborted) return;
+        await sendTo({ itemId, value }); // already in the log: deliver only
+        continue;
+      }
+      if (done) return diverged(`yielded more than the ${total} logged items`);
+      await ready(); // recorder backpressure: don't run ahead of the store
+      if (signal.aborted) return;
+      const itemId = `${sid}.out#${count++}`;
+      emit({ type: 'ItemEmitted', node: sid, itemId, value }); // write-ahead: log leads delivery
+      await sendTo({ itemId, value });
+    }
+  } catch (err) {
+    if (signal.aborted) return;
+    io.fail('step', err instanceof Error ? err.message : String(err), sid);
+    return;
+  }
+  if (count < total) return diverged(`yielded ${count} items, ${total} were logged`);
+  if (!done) emit({ type: 'SourceCompleted', node: sid, count });
 }

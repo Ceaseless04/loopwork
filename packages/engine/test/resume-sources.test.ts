@@ -23,7 +23,7 @@ function setup(values: JsonValue[]): { registry: NodeRegistry; seen: JsonValue[]
 }
 
 /** Log = RunCreated, an earlier RunStarted, then `logged`; resumes it with `registry`. */
-async function resume(logged: NewEvent[], registry: NodeRegistry) {
+async function resume(logged: NewEvent[], registry: NodeRegistry, signal: AbortSignal = new AbortController().signal) {
   const store = new MemoryStore();
   await startRun(store, 'r', wf);
   const { lastSeq } = await store.append('r', [{ type: 'RunStarted', workerId: 'old', attempt: 1 }, ...logged], { expectedSeq: 1 });
@@ -31,7 +31,7 @@ async function resume(logged: NewEvent[], registry: NodeRegistry) {
     runId: 'r',
     store,
     registry,
-    signal: new AbortController().signal,
+    signal,
     workerId: 'w2',
     expectedSeq: lastSeq,
     flush: { maxEvents: 1, maxMs: 1 },
@@ -81,6 +81,55 @@ describe('resume: sources', () => {
     expect(count(events, 'SourceCompleted')).toBe(1);
   });
 
+  it('EC-12: a different item on resume fails internal even after SourceCompleted, logging nothing more', async () => {
+    const { registry } = setup([1, 9, 3]);
+    const { outcome, events } = await resume([...emitted([1, 2, 3]), { type: 'SourceCompleted', node: 'src', count: 3 }], registry);
+
+    expect(outcome).toMatchObject({ status: 'failed', reason: 'internal', node: 'src' });
+    const message = outcome.status === 'failed' ? outcome.message : '';
+    expect(message).toContain('source "src"');
+    expect(message).toContain('not deterministic');
+    expect(events.at(-1)).toMatchObject({ type: 'RunFailed', reason: 'internal', node: 'src' });
+    expect(count(events, 'ItemEmitted')).toBe(3);
+    expect(count(events, 'SourceCompleted')).toBe(1); // only the logged one
+  });
+
+  it.each([
+    ['without SourceCompleted', [] as NewEvent[]],
+    ['with SourceCompleted', [{ type: 'SourceCompleted', node: 'src', count: 1 }] as NewEvent[]],
+  ])('EC-12: a single logged item replaced on resume fails internal (%s)', async (_name, tail) => {
+    const { registry } = setup([2]);
+    const { outcome, events } = await resume([...emitted([1]), ...tail], registry);
+
+    expect(outcome).toMatchObject({ status: 'failed', reason: 'internal', node: 'src' });
+    const message = outcome.status === 'failed' ? outcome.message : '';
+    expect(message).toContain('source "src"');
+    expect(message).toContain('not deterministic');
+    expect(count(events, 'ItemEmitted')).toBe(1);
+    expect(count(events, 'SourceCompleted')).toBe(tail.length);
+  });
+
+  it('resume: aborting during source replay ends the run cancelled without logging SourceCompleted', async () => {
+    const ac = new AbortController();
+    const registry = createBuiltins();
+    let pulledAfterAbort = false;
+    registry.source('items', async function* () {
+      yield 0;
+      ac.abort(); // the run is cancelled while the logged items are still being replayed
+      yield 1;
+      pulledAfterAbort = true; // only reached if the replay keeps pulling after the abort
+      yield 2;
+    });
+    registry.sink('rec', async () => {});
+    const { outcome, events } = await resume(emitted([0, 1, 2]), registry, ac.signal);
+
+    expect(outcome).toMatchObject({ status: 'cancelled' });
+    expect(events.at(-1)).toMatchObject({ type: 'RunCancelled' });
+    expect(count(events, 'SourceCompleted')).toBe(0);
+    expect(count(events, 'ItemEmitted')).toBe(3); // nothing re-logged
+    expect(pulledAfterAbort).toBe(false); // the source is not pulled further once cancelled
+  });
+
   it('resume: logged and replayed items that differ only in object key order are the same item', async () => {
     const { registry, seen } = setup([{ b: 2, a: 1 }]);
     const { outcome, events } = await resume([...emitted([{ a: 1, b: 2 }]), { type: 'SourceCompleted', node: 'src', count: 1 }], registry);
@@ -101,6 +150,9 @@ describe('resume: sources', () => {
     const itemIds = events.filter((e) => e.type === 'ItemEmitted').map((e) => e.itemId);
     expect(itemIds).toEqual(['src.out#0', 'src.out#1', 'src.out#2', 'src.out#3']); // replayed items are not logged again
     expect(events.filter((e) => e.type === 'SourceCompleted')).toEqual([expect.objectContaining({ node: 'src', count: 4 })]);
+    // replayed items are delivered under their logged ids, new ones continue the numbering
+    const started = events.flatMap((e) => (e.type === 'StepStarted' && e.node === 'm' ? [e.itemId] : []));
+    expect([...started].sort()).toEqual(['src.out#0', 'src.out#1', 'src.out#2', 'src.out#3']);
   });
 
   it('resume: a log with SourceCompleted and exactly the replayed items logs no second SourceCompleted', async () => {
