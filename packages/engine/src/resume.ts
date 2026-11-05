@@ -1,5 +1,4 @@
-import type { Hash } from 'node:crypto';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { applyEvent, emptyRunState, type EventStore, type RunState } from '@loopwork/eventlog';
 import type { JsonValue } from '@loopwork/graph';
 
@@ -42,7 +41,7 @@ export function canonicalHash(h: Hash, v: JsonValue): void {
 // ponytail: O(log) memory (outputs, frames, ...); the spec excludes the resume fold from the O(in-flight) bound. Upgrade is a snapshot.
 export async function readPlan(store: EventStore, runId: string): Promise<ResumePlan> {
   const plan = emptyPlan();
-  const hashes = new Map<string, Hash>();
+  const hashes = new Map<string, { h: Hash; count: number }>();
   const frame = (node: string, itemId: string): FrameLog => {
     const key = planKey(node, itemId);
     let f = plan.frames.get(key);
@@ -56,10 +55,10 @@ export async function readPlan(store: EventStore, runId: string): Promise<Resume
         plan.input = e.input;
         break;
       case 'ItemEmitted': {
-        let h = hashes.get(e.node);
-        if (!h) hashes.set(e.node, (h = createHash('sha256')));
-        canonicalHash(h, e.value);
-        plan.sources.set(e.node, { count: (plan.sources.get(e.node)?.count ?? 0) + 1, sha: '' });
+        let src = hashes.get(e.node);
+        if (!src) hashes.set(e.node, (src = { h: createHash('sha256'), count: 0 }));
+        canonicalHash(src.h, e.value);
+        src.count++;
         break;
       }
       case 'StepStarted':
@@ -103,7 +102,7 @@ export async function readPlan(store: EventStore, runId: string): Promise<Resume
         break;
     }
   }
-  for (const [node, s] of plan.sources) s.sha = (hashes.get(node) as Hash).digest('hex');
+  for (const [node, { h, count }] of hashes) plan.sources.set(node, { count, sha: h.digest('hex') });
   return plan;
 }
 

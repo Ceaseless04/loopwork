@@ -47,7 +47,7 @@ describe('resume: readPlan', () => {
     expect(plan.retrying).toEqual(empty.retrying);
     expect(plan.frames).toEqual(empty.frames);
     expect(plan.outputs.size + plan.sources.size + plan.finalFailed.size + plan.retrying.size + plan.frames.size).toBe(0);
-    expect(emptyPlan().state.lastSeq).toBe(0);
+    expect(plan.state.lastSeq).toBe(1);
   });
 
   it('resume: state equals a plain fold of the same log and input comes from RunCreated', async () => {
@@ -148,6 +148,32 @@ describe('resume: readPlan', () => {
     expect(plan.frames.size).toBe(2);
     expect(plan.frames.get(planKey('F', 'x0'))).toEqual({ started: 2, ended: 2, elapsedMs: 25, exited: true, reason: 'condition', outputs: [out] });
     expect(plan.frames.get(planKey('F', 'x1'))).toEqual({ started: 1, ended: 0, elapsedMs: 0, exited: false });
+  });
+
+  it('resume: frame counters keep the max iteration seen and sum elapsedMs regardless of order', async () => {
+    const plan = await readPlan(
+      await logOf([
+        { type: 'IterationStarted', node: 'F', itemId: 'x0', iteration: 2 },
+        { type: 'IterationStarted', node: 'F', itemId: 'x0', iteration: 1 },
+        { type: 'IterationEnded', node: 'F', itemId: 'x0', iteration: 3, elapsedMs: 5 },
+        { type: 'IterationEnded', node: 'F', itemId: 'x0', iteration: 1, elapsedMs: 7 },
+      ]),
+      RUN,
+    );
+    expect(plan.frames.get(planKey('F', 'x0'))).toEqual({ started: 2, ended: 3, elapsedMs: 12, exited: false });
+  });
+
+  it('resume: a FrameEntered-only instance has zeroed counters and is not exited', async () => {
+    const plan = await readPlan(await logOf([{ type: 'FrameEntered', node: 'F', itemId: 'x0', frame: 'until' }]), RUN);
+    expect(plan.frames.size).toBe(1);
+    expect(plan.frames.get(planKey('F', 'x0'))).toEqual({ started: 0, ended: 0, elapsedMs: 0, exited: false });
+  });
+
+  it('resume: a FrameExited without outputs sets the reason and leaves outputs absent', async () => {
+    const plan = await readPlan(await logOf([{ type: 'FrameExited', node: 'F', itemId: 'x0', reason: 'retries-exhausted' }]), RUN);
+    const f = plan.frames.get(planKey('F', 'x0'));
+    expect(f).toEqual({ started: 0, ended: 0, elapsedMs: 0, exited: true, reason: 'retries-exhausted' });
+    expect(f).not.toHaveProperty('outputs');
   });
 });
 
