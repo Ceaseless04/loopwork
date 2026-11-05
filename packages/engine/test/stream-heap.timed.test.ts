@@ -9,7 +9,7 @@ const PKG_DIR = fileURLToPath(new URL('..', import.meta.url));
 const DIST = path.resolve(PKG_DIR, 'dist/index.js');
 
 // Black-box child: loads the built package by a runtime-built URL (no static import of dist anywhere), runs
-// range -> identity -> discard over a discarding store and writes one JSON result to the file named by argv[3]. cwd = the engine package, so the
+// range -> stamp -> discard over a discarding store and writes one JSON result to the file named by argv[3]. cwd = the engine package, so the
 // bare @loopwork/* imports resolve through its node_modules workspace links.
 const CHILD = `
 import { writeFileSync } from 'node:fs';
@@ -19,9 +19,12 @@ import { flow } from '@loopwork/graph';
 const { createBuiltins, executeRun } = await import(pathToFileURL(process.argv[1]).href);
 const count = Number(process.argv[2]);
 const any = {};
+// stamp logs two SideEffects per item (now#0, random#0): the per-item effects cache must be dropped on commit or the heap grows with N
+const registry = createBuiltins();
+registry.map('stamp', async (i, ctx) => { ctx.now(); ctx.random(); return i; });
 const def = flow('f', 'F')
   .source('src', { fn: 'range', params: { count }, out: any })
-  .map('m', { fn: 'identity', in: any, out: any })
+  .map('m', { fn: 'stamp', in: any, out: any })
   .sink('snk', { fn: 'discard', in: any })
   .edge('src.out', 'm.in')
   .edge('m.out', 'snk.in')
@@ -42,7 +45,7 @@ const store = {
     yield { type: 'RunCreated', runId: 'r', seq: 1, ts: new Date().toISOString(), flow: def, createdBy: 'cli' };
   },
 };
-const outcome = await executeRun({ runId: 'r', store, registry: createBuiltins(), signal: new AbortController().signal, workerId: 'w1', expectedSeq: 1 });
+const outcome = await executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId: 'w1', expectedSeq: 1 });
 writeFileSync(process.argv[3], JSON.stringify({ outcome, appended, maxHeapUsedMb }));
 `;
 
@@ -78,7 +81,7 @@ describe('executeRun memory', () => {
       rmSync(dir, { recursive: true, force: true });
     }
     expect(r.outcome).toEqual({ status: 'succeeded' });
-    expect(r.appended).toBe(5 * 100_000 + 3); // RunStarted + 100k x (ItemEmitted, m start+ok, snk start+ok) + SourceCompleted + RunSucceeded
-    expect(r.maxHeapUsedMb).toBeLessThan(128); // O(channels + in-flight): measured ~17 MB, independent of N
+    expect(r.appended).toBe(7 * 100_000 + 3); // RunStarted + 100k x (ItemEmitted, m start+ok, 2 SideEffects, snk start+ok) + SourceCompleted + RunSucceeded
+    expect(r.maxHeapUsedMb).toBeLessThan(36); // O(channels + in-flight): measured ~15.6 MB, independent of N (~58 MB if the per-item effects cache is never dropped)
   }, 60_000);
 });

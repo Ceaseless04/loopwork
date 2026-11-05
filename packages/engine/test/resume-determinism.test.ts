@@ -153,4 +153,45 @@ describe('resume: determinism of ctx.now() and ctx.random()', () => {
     expect(retried.map(([k]) => k.split('|')[2]).sort()).toEqual(['now#0', 'random#0']);
     expect(retried.every(([, n]) => n === 1)).toBe(true);
   });
+
+  it('EC-11: two concurrent items each calling ctx.random() twice (one logged value is exactly 0) get distinct logged values back after a resume', async () => {
+    const wf = linearFlow({ source: { fn: 'range', params: { count: 2 } }, maps: [{ id: 'm', fn: 'rec', concurrency: 2 }], sink: { fn: 'discard' } });
+    // a shared counter feeds both Date.now and Math.random, so every read is distinct and exactly one random() returns 0
+    let t = 0;
+    const randoms = [0, 0.25, 0.5, 0.75];
+    vi.spyOn(Math, 'random').mockImplementation(() => randoms[t++ % 4]!);
+    vi.spyOn(Date, 'now').mockImplementation(() => 1_000 + ++t);
+    const samples: Record<string, Sample> = {};
+    const registry = createBuiltins();
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    registry.map('rec', async (item, ctx) => {
+      (samples[ctx.itemId] ??= []).push(ctx.random(), ctx.random(), ctx.now());
+      if (++arrived === 2) release();
+      await gate; // both items have logged their effects before either commits
+      return item;
+    });
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, 'r', wf);
+    expect(await executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId: 'ref', expectedSeq, flush: FLUSH })).toEqual({ status: 'succeeded' });
+    const events = (await eventsOf(store, 'r')).slice(0, -1);
+    const ref = JSON.parse(JSON.stringify(samples)) as Record<string, Sample>;
+    const [a, b] = Object.values(ref) as [Sample, Sample];
+    expect(a).not.toEqual(b);
+    expect(a.slice(0, 2).concat(b.slice(0, 2))).toContain(0); // the falsy logged value is part of the reference
+    for (const v of [a, b]) expect(new Set(v).size).toBe(3); // random#0, random#1 and now#0 are all distinct per item
+    // cut after the last SideEffect of m and before any StepSucceeded of m
+    const cut = sideEffectSeq(events, 'm', events.filter((e) => e.type === 'SideEffect' && e.node === 'm').length);
+    expect(events.filter((e) => e.type === 'StepSucceeded' && e.node === 'm' && e.seq <= cut)).toHaveLength(0);
+
+    vi.spyOn(Math, 'random').mockReturnValue(NEW_RANDOM);
+    vi.spyOn(Date, 'now').mockReturnValue(NEW_NOW);
+    for (const k of Object.keys(samples)) delete samples[k];
+    arrived = 2; // the gate is already open
+    const resumed = await resumeFrom(events, cut, wf, registry, { flush: FLUSH });
+
+    expect(resumed.outcome).toEqual({ status: 'succeeded' });
+    expect(samples).toEqual(ref);
+  });
 });
