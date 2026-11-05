@@ -1,4 +1,5 @@
-import { foldRun, MemoryStore, type LoopworkEvent } from '@loopwork/eventlog';
+import { foldRun, MemoryStore, type LoopworkEvent, type NewEvent } from '@loopwork/eventlog';
+import type { JsonValue } from '@loopwork/graph';
 import { describe, expect, it } from 'vitest';
 import { createBuiltins, executeRun, type NodeRegistry } from '../src/index.js';
 import { eventsOf, linearFlow, mulberry32, resumeFrom, startRun } from './helpers.js';
@@ -7,6 +8,12 @@ const SEED = 0xec10;
 const DRAWS = 30;
 const ALL = process.env.LOOPWORK_EC10_ALL === '1';
 const FLUSH = { maxEvents: 1, maxMs: 1 };
+
+/** Flow B pieces: a map that fans each item out to several outputs of mixed JSON shapes. */
+const expand = async (item: unknown): Promise<JsonValue[]> => {
+  const n = item as number;
+  return [{ n, s: `v${n}` }, `s${n}`, [n, n + 1], n % 2 === 0, -n];
+};
 
 const key = (node: string, itemId: string): string => `${node}\0${itemId}`;
 
@@ -37,15 +44,14 @@ describe('resume equivalence', () => {
     expect(expected.size).toBe(16); // 8 map + 8 sink commits
 
     const rand = mulberry32(SEED);
-    const cuts = ALL
+    const ks = ALL
       ? Array.from({ length: len }, (_, i) => i + 1)
       : [...new Set([1, len, ...Array.from({ length: DRAWS }, () => 2 + Math.floor(rand() * (len - 2)))])];
-    cuts.push(-Math.floor(len / 2)); // negative k = the same cut on the default flush
+    const cuts = [...ks.map((k) => ({ k, flush: true })), { k: Math.floor(len / 2), flush: false }]; // the last cut runs on the default flush
 
-    for (const cut of cuts) {
-      const k = Math.abs(cut);
-      const at = `seed=${SEED},flow=A,k=${k}${cut < 0 ? ',flush=default' : ''}`;
-      const { outcome, events } = await resumeFrom(reference, k, wf, registry, cut < 0 ? {} : { flush: FLUSH });
+    for (const { k, flush } of cuts) {
+      const at = `seed=${SEED},flow=A,k=${k}${flush ? '' : ',flush=default'}`;
+      const { outcome, events } = await resumeFrom(reference, k, wf, registry, flush ? { flush: FLUSH } : {});
 
       expect(outcome, at).toEqual({ status: 'succeeded' });
       expect(committed(events, at), at).toEqual(expected);
@@ -89,4 +95,75 @@ describe('resume equivalence', () => {
       expect(events.filter((e) => e.type === 'StepStarted' && e.node === 'm' && e.itemId === itemId), itemId).toHaveLength(1);
     }
   });
+
+  it('EC-10: flow B (fan-out of mixed values into a recording map) delivers skipped outputs unchanged at every cut', async () => {
+    // flow B: range(5) > map expand (5 outputs per item) > map rec (records its inputs) > sink discard
+    const wf = linearFlow({ source: { fn: 'range', params: { count: 5 } }, maps: [{ id: 'x', fn: 'expand' }, { id: 'r', fn: 'rec', concurrency: 2 }], sink: { fn: 'discard' } });
+    let seen: string[] = [];
+    const registry = createBuiltins();
+    registry.map('expand', expand);
+    registry.map('rec', async (item) => {
+      seen.push(JSON.stringify(item));
+      return [item]; // an array return fans out, so wrap: a JSON-array value stays one output
+    });
+
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, 'r', wf);
+    expect(await executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId: 'ref', expectedSeq, flush: FLUSH })).toEqual({ status: 'succeeded' });
+    const reference = (await eventsOf(store, 'r')).slice(0, -1);
+    const expected = committed(reference, 'reference');
+    const everything = [...seen].sort();
+    expect(everything).toHaveLength(25);
+
+    // cut 1: only `x` committed (every `r` and `snk` event dropped), so all 25 values reach `r` through skipped steps;
+    // the rest: seeded cuts, where skipped and live steps feed `r` together
+    const rand = mulberry32(SEED);
+    const onlyX = reference.filter((e) => !('node' in e) || (e.node !== 'r' && e.node !== 'snk'));
+    const cuts: { name: string; log: LoopworkEvent[]; k: number }[] = [{ name: 'only-x', log: onlyX, k: onlyX.length }];
+    for (let i = 0; i < 6; i++) cuts.push({ name: `k${i}`, log: reference, k: 2 + Math.floor(rand() * (reference.length - 2)) });
+
+    for (const { name, log, k } of cuts) {
+      const at = `seed=${SEED},flow=B,${name},k=${k}`;
+      seen = [];
+      const { outcome, events } = await resumeFrom(log, k, wf, registry, { flush: FLUSH });
+      const done = log.slice(0, k).flatMap((e) => (e.type === 'StepSucceeded' && e.node === 'r' ? e.outputs.map((o) => JSON.stringify(o.value)) : []));
+
+      expect(outcome, at).toEqual({ status: 'succeeded' });
+      expect(committed(events, at), at).toEqual(expected);
+      // `r` saw exactly the values whose own step was not already committed (same count, same values)
+      expect([...seen, ...done].sort(), at).toEqual(everything);
+      if (name === 'only-x') expect(seen.sort(), at).toEqual(everything);
+    }
+  });
+});
+
+describe('resume: delivery of skipped outputs', () => {
+  it('EC-10: skipped steps release their permit before delivering (maxInFlight 1, capacity 1, fan-out) and do not deadlock', async () => {
+    const wf = linearFlow({ source: { fn: 'range', params: { count: 6 } }, maps: [{ id: 'a', fn: 'triple' }, { id: 'b', fn: 'double' }], sink: { fn: 'discard' } });
+    let calls = 0;
+    const registry = createBuiltins();
+    registry.map('triple', async (i) => [i, i, i]);
+    registry.map('double', async (i) => {
+      calls++;
+      return (i as number) * 2;
+    });
+    const tight = { maxInFlight: 1, channelCapacity: 1, flush: FLUSH };
+    const run = (store: MemoryStore, workerId: string, expectedSeq: number) =>
+      executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId, expectedSeq, ...tight });
+
+    const ref = new MemoryStore();
+    const { expectedSeq } = await startRun(ref, 'r', wf);
+    expect(await run(ref, 'ref', expectedSeq)).toEqual({ status: 'succeeded' });
+    const reference = (await eventsOf(ref, 'r')).slice(0, -1);
+    const kept = reference.filter((e) => !('node' in e) || (e.node !== 'b' && e.node !== 'snk')); // all of `a` committed, none of `b`
+    expect(kept.filter((e) => e.type === 'StepSucceeded' && e.node === 'a')).toHaveLength(6);
+
+    const store = new MemoryStore();
+    await store.create('r', { type: 'RunCreated', flow: wf, createdBy: 'cli' });
+    await store.append('r', kept.slice(1) as NewEvent[], { expectedSeq: 1 });
+    calls = 0;
+
+    expect(await run(store, 'resume', kept.length)).toEqual({ status: 'succeeded' });
+    expect(calls).toBe(18); // 6 items x 3 outputs, every one delivered to `b`
+  }, 5000);
 });
