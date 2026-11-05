@@ -5,7 +5,7 @@ import type { Recorder } from './recorder.js';
 import type { Item, NodeKind, NodeRegistry, StepContext } from './registry.js';
 import { backoffMs, runInstance, sleep, type Instance, type RetryScope } from './frames.js';
 import { runLoopInstance } from './loops.js';
-import { decide, replaySource, type ResumePlan } from './resume.js';
+import { decide, planKey, replaySource, seedEffects, type ResumePlan } from './resume.js';
 import { chain, createLimiter, runHeld, runPool, type Limiter } from './scheduler.js';
 
 /** Run-wide state shared by every scope: one abort signal, recorder, global limiter and channel set. */
@@ -46,10 +46,19 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
     if (!fn) throw new Error(`${kind} "${name}" is not registered`);
     return fn;
   };
+  /** SideEffect values per (node,itemId): seeded from the log, shared by every attempt, dropped when the item commits or fails for good. */
+  const effects = seedEffects(env.plan);
   const makeCtx = (node: string, itemId: string, attempt: number, runInput?: JsonValue): StepContext => {
     let nows = 0;
     let randoms = 0;
-    const logged = (key: string, value: number): number => {
+    const logged = (key: string, compute: () => number): number => {
+      const pk = planKey(node, itemId);
+      let cache = effects.get(pk);
+      if (!cache) effects.set(pk, (cache = new Map()));
+      const hit = cache.get(key);
+      if (hit !== undefined) return hit;
+      const value = compute();
+      cache.set(key, value);
       emit({ type: 'SideEffect', node, itemId, key, value });
       return value;
     };
@@ -61,8 +70,8 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
       signal,
       idempotencyKey: `${runId}/${node}/${itemId}`,
       input: runInput,
-      now: () => logged(`now#${nows++}`, Date.now()),
-      random: () => logged(`random#${randoms++}`, Math.random()),
+      now: () => logged(`now#${nows++}`, Date.now),
+      random: () => logged(`random#${randoms++}`, Math.random),
     };
   };
 
@@ -131,7 +140,10 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
             sendTo: (item) => sendTo(`${sid}.out`, item),
             emit,
             fail: env.fail,
-          }).then(() => releaseOutputs(sid)),
+          }).then(() => {
+            effects.delete(planKey(sid, `${sid}.out`));
+            releaseOutputs(sid);
+          }),
         );
         continue;
       }
@@ -149,6 +161,7 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
               return async () => {
                 await rec.flush(); // D4: nothing is reported done before the sink's side effects are durable
                 emit({ type: 'StepSucceeded', node: sid, itemId, outputs: [] });
+                effects.delete(planKey(sid, itemId));
               };
             }
             const result = await fnOf('map', n.fn)(value, ctx, n.params);
@@ -158,6 +171,7 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
               await rec.ready(); // never holds the permit: continuations run after release
               if (signal.aborted) return;
               emit({ type: 'StepSucceeded', node: sid, itemId, outputs });
+              effects.delete(planKey(sid, itemId));
               for (const o of outputs) {
                 if (signal.aborted) return;
                 await sendTo(`${sid}.out`, { itemId: o.itemId, value: o.value });
@@ -176,6 +190,7 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
               willRetry,
             });
             if (!willRetry) {
+              effects.delete(planKey(sid, itemId));
               if (retry?.exhaust) return retry.exhaust(error.message); // emit-error: siblings keep draining, the instance exits retries-exhausted
               return env.fail('step', error.message, sid);
             }

@@ -106,6 +106,20 @@ export async function readPlan(store: EventStore, runId: string): Promise<Resume
   return plan;
 }
 
+/** Logged SideEffect values of every item that has not committed (sources included): what a re-executed step must see again. */
+export function seedEffects(plan: ResumePlan): Map<string, Map<string, number>> {
+  const seeded = new Map<string, Map<string, number>>();
+  for (const [k, value] of plan.state.sideEffects) {
+    const [node, itemId, key] = JSON.parse(k) as [string, string, string]; // sideEffectKey is JSON of the triple
+    const pk = planKey(node, itemId);
+    if (plan.state.committed.has(pk)) continue;
+    let m = seeded.get(pk);
+    if (!m) seeded.set(pk, (m = new Map()));
+    m.set(key, value as number);
+  }
+  return seeded;
+}
+
 /** Skip a committed item, otherwise (re)run it at the attempt after the latest recorded start. */
 export function decide(plan: ResumePlan, node: string, itemId: string): Decision {
   if (plan.state.committed.has(planKey(node, itemId))) return { kind: 'skip', outputs: plan.outputs.get(planKey(node, itemId)) ?? [] };

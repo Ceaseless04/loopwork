@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MemoryStore, foldRun, type NewEvent } from '@loopwork/eventlog';
 import { describe, expect, it } from 'vitest';
-import { canonicalHash, decide, emptyPlan, planKey, readPlan } from '../src/resume.js';
+import { canonicalHash, decide, emptyPlan, planKey, readPlan, seedEffects } from '../src/resume.js';
 import { eventsOf, pipelineFlow, startRun } from './helpers.js';
 
 const RUN = 'r1';
@@ -213,5 +213,31 @@ describe('resume: decide', () => {
     expect(decide(plan, 'm', 'unseen')).toEqual({ kind: 'run', attempt: 1 });
     expect(decide(plan, 'other', 'i0')).toEqual({ kind: 'run', attempt: 1 });
     expect(decide(emptyPlan(), 'm', 'i0')).toEqual({ kind: 'run', attempt: 1 });
+  });
+});
+
+describe('resume: seedEffects', () => {
+  it('resume: seedEffects seeds uncommitted items (steps and sources), parses node and itemId, and skips committed items', async () => {
+    const stepItem = 'src.out#0>a.b#1'; // contains '.', '#' and '>'
+    const plan = await readPlan(
+      await logOf([
+        { type: 'StepStarted', node: 'm', itemId: stepItem, attempt: 1 },
+        { type: 'SideEffect', node: 'm', itemId: stepItem, key: 'now#0', value: 5 },
+        { type: 'SideEffect', node: 'm', itemId: stepItem, key: 'random#0', value: 0.5 },
+        { type: 'StepStarted', node: 'm', itemId: 'src.out#1', attempt: 1 },
+        { type: 'SideEffect', node: 'm', itemId: 'src.out#1', key: 'now#0', value: 6 },
+        { type: 'StepSucceeded', node: 'm', itemId: 'src.out#1', outputs: [] },
+        { type: 'SideEffect', node: 'src', itemId: 'src.out', key: 'now#0', value: 7 },
+      ]),
+      RUN,
+    );
+
+    const seeded = seedEffects(plan);
+
+    expect(seeded.size).toBe(2);
+    expect(seeded.get(planKey('m', stepItem))).toEqual(new Map([['now#0', 5], ['random#0', 0.5]]));
+    expect(seeded.get(planKey('src', 'src.out'))).toEqual(new Map([['now#0', 7]]));
+    expect(seeded.has(planKey('m', 'src.out#1'))).toBe(false); // committed
+    expect(seedEffects(emptyPlan()).size).toBe(0);
   });
 });
