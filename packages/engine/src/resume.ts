@@ -1,0 +1,115 @@
+import type { Hash } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { applyEvent, emptyRunState, type EventStore, type RunState } from '@loopwork/eventlog';
+import type { JsonValue } from '@loopwork/graph';
+
+export type Output = { port: string; itemId: string; value: JsonValue };
+export type FrameLog = { started: number; ended: number; elapsedMs: number; exited: boolean; reason?: string; outputs?: Output[] };
+export type ResumePlan = {
+  state: RunState;
+  input: JsonValue | undefined;
+  outputs: Map<string, Output[]>;
+  sources: Map<string, { count: number; sha: string }>;
+  finalFailed: Map<string, string>;
+  retrying: Set<string>;
+  frames: Map<string, FrameLog>;
+};
+export type Decision = { kind: 'skip'; outputs: Output[] } | { kind: 'run'; attempt: number };
+
+export const planKey = (node: string, itemId: string): string => `${node}\0${itemId}`;
+
+export function emptyPlan(): ResumePlan {
+  return { state: emptyRunState(), input: undefined, outputs: new Map(), sources: new Map(), finalFailed: new Map(), retrying: new Set(), frames: new Map() };
+}
+
+function canonical(v: JsonValue): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (v !== null && typeof v === 'object') {
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical(v[k] as JsonValue)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** Feeds `h` the canonical JSON of `v` (object keys sorted recursively, arrays in order) plus a newline separator. */
+export function canonicalHash(h: Hash, v: JsonValue): void {
+  h.update(`${canonical(v)}\n`);
+}
+
+/** One pass over the log: the folded state plus the indexes resume needs. */
+// ponytail: O(log) memory (outputs, frames, ...); the spec excludes the resume fold from the O(in-flight) bound. Upgrade is a snapshot.
+export async function readPlan(store: EventStore, runId: string): Promise<ResumePlan> {
+  const plan = emptyPlan();
+  const hashes = new Map<string, Hash>();
+  const frame = (node: string, itemId: string): FrameLog => {
+    const key = planKey(node, itemId);
+    let f = plan.frames.get(key);
+    if (!f) plan.frames.set(key, (f = { started: 0, ended: 0, elapsedMs: 0, exited: false }));
+    return f;
+  };
+  for await (const e of store.read(runId)) {
+    plan.state = applyEvent(plan.state, e);
+    switch (e.type) {
+      case 'RunCreated':
+        plan.input = e.input;
+        break;
+      case 'ItemEmitted': {
+        let h = hashes.get(e.node);
+        if (!h) hashes.set(e.node, (h = createHash('sha256')));
+        canonicalHash(h, e.value);
+        plan.sources.set(e.node, { count: (plan.sources.get(e.node)?.count ?? 0) + 1, sha: '' });
+        break;
+      }
+      case 'StepStarted':
+        plan.retrying.delete(planKey(e.node, e.itemId));
+        break;
+      case 'StepSucceeded':
+        plan.retrying.delete(planKey(e.node, e.itemId));
+        if (e.outputs.length) plan.outputs.set(planKey(e.node, e.itemId), e.outputs);
+        break;
+      case 'StepFailed': {
+        const key = planKey(e.node, e.itemId);
+        if (e.willRetry) plan.retrying.add(key);
+        else {
+          plan.retrying.delete(key);
+          plan.finalFailed.set(key, e.error.message);
+        }
+        break;
+      }
+      case 'FrameEntered':
+        frame(e.node, e.itemId);
+        break;
+      case 'IterationStarted': {
+        const f = frame(e.node, e.itemId);
+        f.started = Math.max(f.started, e.iteration);
+        break;
+      }
+      case 'IterationEnded': {
+        const f = frame(e.node, e.itemId);
+        f.ended = Math.max(f.ended, e.iteration);
+        f.elapsedMs += e.elapsedMs;
+        break;
+      }
+      case 'FrameExited': {
+        const f = frame(e.node, e.itemId);
+        f.exited = true;
+        f.reason = e.reason;
+        if (e.outputs) f.outputs = e.outputs;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  for (const [node, s] of plan.sources) s.sha = (hashes.get(node) as Hash).digest('hex');
+  return plan;
+}
+
+/** Skip a committed item, otherwise (re)run it at the attempt after the latest recorded start. */
+export function decide(plan: ResumePlan, node: string, itemId: string): Decision {
+  if (plan.state.committed.has(planKey(node, itemId))) return { kind: 'skip', outputs: plan.outputs.get(planKey(node, itemId)) ?? [] };
+  const started = plan.state.nodes.get(node)?.inFlight.get(itemId);
+  return { kind: 'run', attempt: started === undefined ? 1 : started + 1 };
+}
