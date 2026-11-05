@@ -4,6 +4,7 @@ import { createBuiltins } from '../src/index.js';
 import type { Channel } from '../src/channel.js';
 import { createRecorder } from '../src/recorder.js';
 import type { Item } from '../src/registry.js';
+import { emptyPlan } from '../src/resume.js';
 import { createLimiter, type Limiter } from '../src/scheduler.js';
 import { createRunScope } from '../src/scope.js';
 import { foreachFrame, frameFlow, startRun } from './helpers.js';
@@ -19,6 +20,7 @@ async function liveChannelsAfter(count: number): Promise<number> {
   const { work } = createRunScope({
     runId: 'r',
     input: undefined,
+    plan: emptyPlan(),
     registry: createBuiltins(),
     signal: ctrl.signal,
     rec,

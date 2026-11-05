@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { NewEvent } from '@loopwork/eventlog';
 import type { Edge, FlowNode, JsonValue } from '@loopwork/graph';
 import { createChannel, type Channel } from './channel.js';
@@ -5,12 +6,14 @@ import type { Recorder } from './recorder.js';
 import type { Item, NodeKind, NodeRegistry, StepContext } from './registry.js';
 import { backoffMs, runInstance, sleep, type Instance, type RetryScope } from './frames.js';
 import { runLoopInstance } from './loops.js';
+import { canonicalHash, type ResumePlan } from './resume.js';
 import { chain, createLimiter, runHeld, runPool, type Limiter } from './scheduler.js';
 
 /** Run-wide state shared by every scope: one abort signal, recorder, global limiter and channel set. */
 export type ScopeEnv = {
   runId: string;
   input: JsonValue | undefined;
+  plan: ResumePlan;
   registry: NodeRegistry;
   signal: AbortSignal;
   rec: Recorder;
@@ -123,9 +126,24 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
       if (n.kind === 'source') {
         work.push(
           (async () => {
+            // Resume: the first `logged.count` items are replayed from the source without re-logging; their running sha must match the log's.
+            const logged = env.plan.sources.get(sid);
+            const total = logged?.count ?? 0;
+            const done = env.plan.state.sourcesCompleted.has(sid);
+            const h = createHash('sha256');
+            const diverged = (why: string): void => env.fail('internal', `source "${sid}" is not deterministic: ${why}`, sid);
             let count = 0;
             try {
               for await (const value of fnOf('source', n.fn)(makeCtx(sid, `${sid}.out`, 1, env.input), n.params)) {
+                if (count < total) {
+                  canonicalHash(h, value);
+                  const itemId = `${sid}.out#${count++}`;
+                  if (count === total && h.copy().digest('hex') !== logged?.sha) return diverged('items differ from the logged run');
+                  if (signal.aborted) return;
+                  await sendTo(`${sid}.out`, { itemId, value }); // already in the log: deliver only
+                  continue;
+                }
+                if (done) return diverged(`yielded more than the ${total} logged items`);
                 await rec.ready(); // recorder backpressure: don't run ahead of the store
                 if (signal.aborted) return;
                 const itemId = `${sid}.out#${count++}`;
@@ -137,7 +155,8 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
               env.fail('step', err instanceof Error ? err.message : String(err), sid);
               return;
             }
-            emit({ type: 'SourceCompleted', node: sid, count });
+            if (count < total) return diverged(`yielded ${count} items, ${total} were logged`);
+            if (!done) emit({ type: 'SourceCompleted', node: sid, count });
           })().then(() => releaseOutputs(sid)),
         );
         continue;

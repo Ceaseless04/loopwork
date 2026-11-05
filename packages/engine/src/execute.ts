@@ -1,10 +1,9 @@
-import { applyEvent, emptyRunState } from '@loopwork/eventlog';
 import type { EventStore, NewEvent } from '@loopwork/eventlog';
-import type { JsonValue } from '@loopwork/graph';
 import type { Channel } from './channel.js';
 import { unrunnable } from './guards.js';
 import { createRecorder } from './recorder.js';
 import type { Item, NodeRegistry } from './registry.js';
+import { readPlan } from './resume.js';
 import { createLimiter, type Limiter } from './scheduler.js';
 import { createRunScope } from './scope.js';
 
@@ -43,12 +42,8 @@ function terminalEvent(o: RunOutcome): NewEvent | undefined {
 
 export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
   const { runId, store, registry } = opts;
-  let state = emptyRunState();
-  let input: JsonValue | undefined;
-  for await (const e of store.read(runId)) {
-    if (e.type === 'RunCreated') input = e.input;
-    state = applyEvent(state, e);
-  }
+  const plan = await readPlan(store, runId);
+  const { state, input } = plan;
   if (state.status === 'succeeded' || state.status === 'cancelled') return { status: state.status };
 
   const ctrl = new AbortController();
@@ -93,6 +88,7 @@ export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
   const { work } = createRunScope({
     runId,
     input,
+    plan,
     registry,
     signal: ctrl.signal,
     rec,

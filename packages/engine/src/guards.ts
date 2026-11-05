@@ -17,15 +17,11 @@ function badNode(nodes: Record<string, FlowNode>, prefix: string, registry: Node
   return undefined;
 }
 
-/** Why this log/flow cannot run in this slice (plain flows, fresh logs only), or undefined. */
+/** Why this log/flow cannot run in this slice (logs with step work are rejected until step replay lands), or undefined. */
 export function unrunnable(flow: Flow | undefined, state: RunState, registry: NodeRegistry): string | undefined {
   if (!flow) return 'run has no flow';
   const bad = badNode(flow.nodes, '', registry);
   if (bad !== undefined) return bad;
-  const edgeWork = [...state.edges.values()].some((c) => c.emitted > 0);
-  const inFlight = [...state.nodes.values()].some((n) => n.inFlight.size > 0);
-  if (state.committed.size > 0 || state.sourcesCompleted.size > 0 || edgeWork || inFlight) {
-    return 'log already holds work; resume lands in engine-core slice 5';
-  }
+  if ([...state.nodes.values()].some((n) => n.started > 0)) return 'log already holds step work; resume of steps lands in engine-core slice 5';
   return undefined;
 }

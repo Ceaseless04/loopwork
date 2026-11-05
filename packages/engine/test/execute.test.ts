@@ -192,7 +192,7 @@ describe('executeRun', () => {
       expect(events.at(-1)).toMatchObject({ type: 'RunFailed', message: expect.stringMatching(/"m".*nope/) });
     });
 
-    it('a log that already holds work fails as internal (resume is slice 5)', async () => {
+    it('a log that already holds step work fails as internal (step resume is slice 5)', async () => {
       const wf = pipelineFlow({ count: 2 });
       const store = new MemoryStore();
       await startRun(store, 'r', wf);
@@ -201,6 +201,7 @@ describe('executeRun', () => {
         [
           { type: 'RunStarted', workerId: 'old', attempt: 1 },
           { type: 'ItemEmitted', node: 'src', itemId: 'src.out#0', value: 0 },
+          { type: 'StepStarted', node: 'm', itemId: 'src.out#0', attempt: 1 },
           { type: 'StepSucceeded', node: 'm', itemId: 'src.out#0', outputs: [] },
         ],
         { expectedSeq: 1 },
