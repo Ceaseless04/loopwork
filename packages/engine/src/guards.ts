@@ -17,15 +17,15 @@ function badNode(nodes: Record<string, FlowNode>, prefix: string, registry: Node
   return undefined;
 }
 
-/** Why this log/flow cannot run in this slice (plain flows, fresh logs only), or undefined. */
-export function unrunnable(flow: Flow | undefined, state: RunState, registry: NodeRegistry): string | undefined {
-  if (!flow) return 'run has no flow';
+export type Unrunnable = { reason: 'internal' | 'budget'; message: string; node?: string };
+
+/** Why this log/flow cannot run, or undefined: no flow, an unrunnable node, or a frame instance that breached its budget (not resumable). */
+export function unrunnable(flow: Flow | undefined, state: RunState, registry: NodeRegistry): Unrunnable | undefined {
+  if (!flow) return { reason: 'internal', message: 'run has no flow' };
   const bad = badNode(flow.nodes, '', registry);
-  if (bad !== undefined) return bad;
-  const edgeWork = [...state.edges.values()].some((c) => c.emitted > 0);
-  const inFlight = [...state.nodes.values()].some((n) => n.inFlight.size > 0);
-  if (state.committed.size > 0 || state.sourcesCompleted.size > 0 || edgeWork || inFlight) {
-    return 'log already holds work; resume lands in engine-core slice 5';
+  if (bad !== undefined) return { reason: 'internal', message: bad };
+  for (const [id, f] of state.frames) {
+    if ([...f.active.values()].some((i) => i.breached)) return { reason: 'budget', node: id, message: `frame "${id}" breached its budget; the run is not resumable` };
   }
   return undefined;
 }

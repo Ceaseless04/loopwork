@@ -10,6 +10,10 @@ export type LoopOps = {
   iterate(inst: Instance, entry: Item): Promise<Item[]>;
   /** An enclosing emit-error retry was exhausted: this instance is abandoned rather than failed. */
   abandoned(): boolean;
+  /** Defined when the log shows this instance already exited; `output` is the logged exit item (none if abandoned). */
+  exited(itemId: string): { output?: Item } | undefined;
+  /** Time this instance already spent before a resume. */
+  loggedElapsedMs(itemId: string): number;
 };
 
 /**
@@ -24,7 +28,9 @@ export function runLoopInstance(
 ): Promise<void> {
   const { node } = f;
   const max = node.budgets.maxIterations;
-  return withInstance(h, f, item, 1, 0, async (inst, t0) => {
+  const done = ops.exited(item.itemId);
+  if (done) return done.output ? h.send('out', done.output) : Promise.resolve(); // already exited in the log: deliver only, never re-enter
+  return withInstance(h, f, item, 1, ops.loggedElapsedMs(item.itemId), async (inst, t0) => {
     let state = item.value;
     // undefined = stop: a throwing predicate fails the run as a step error of the frame (it is not a step: no StepFailed).
     const holds = async (): Promise<boolean | undefined> => {

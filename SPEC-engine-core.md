@@ -35,7 +35,7 @@ packages/engine/
   src/frames.ts         frame-instance runner + retry/backoff primitives (foreach, retry)
   src/loops.ts          while/until instance runner (condition, iterations, iteration budget)
   src/recorder.ts       batching event writer (flush by count/time)
-  src/resume.ts         derives work to redo from RunState   (slice 5)
+  src/resume.ts         readPlan (one pass over the log), decide, canonicalHash   (slice 5)
   test/
 ```
 
@@ -107,7 +107,7 @@ while it is true, `until` runs the body until it is true (condition checked **af
 **Retry.** Run `body` on the item; on step failure retry up to `maxAttempts` total with `backoff`
 (`fixed`: `baseMs`; `exponential`: `baseMs * 2^(attempt-1)`, capped at 60 s). Success exits `success`. A retry re-runs the failed step with `attempt + 1`; committed body steps are not re-run. `attempt` counts executions, including ones interrupted by a crash, and `maxAttempts` bounds it. On
 exhaustion exit `retries-exhausted`: `fail-run` ends the run `failed{reason:'step'}`; `emit-error` logs `FrameExited{retries-exhausted, outputs:[{port:'error', itemId:`${in}>${frame}.error#0`, value:{ message, item }}]}` and continues. Plain (non-frame) steps never retry: a failing
-step fails the run unless it is inside a `retry` frame. `maxAttempts` bounds each body step `(node, itemId)`; a retry instance runs exactly one iteration (`IterationStarted`/`IterationEnded` 1). In `emit-error` the `item` in the error value is the frame's `in` value, the other body branches complete, and outputs already sent on `out` stand. Instances of a `retry`/`while`/`until` frame run one at a time (wrap the frame in a `foreach` for parallelism); the backoff wait holds no limiter permit.
+step fails the run unless it is inside a `retry` frame. `maxAttempts` bounds each body step `(node, itemId)`; a retry instance runs exactly one iteration (`IterationStarted`/`IterationEnded` 1). In `emit-error` the `item` in the error value is the frame's `in` value, the other body branches complete, and outputs already sent on `out` stand. Instances of a `retry`/`while`/`until` frame run one at a time (wrap the frame in a `foreach` for parallelism); the backoff wait holds no limiter permit. **Resume:** a crash after `StepFailed{willRetry:true}` waits the full backoff again, then runs `attempt + 1`; a step interrupted by a crash on its last allowed attempt is not re-run: resume logs a synthetic `StepFailed{attempt, error:{name:'InterruptedError'}, willRetry:false}` and takes the normal exhaustion path; under `emit-error`, a step whose terminal `StepFailed` is already logged is not re-run (its logged message feeds the error output). A step that failed terminally outside `emit-error` (plain, or `fail-run`) restarts at attempt 1 with a fresh retry budget when the run is explicitly resumed.
 
 **Budgets.** `maxIterations` is counted per frame **instance** (per `in` item). `maxDurationMs` is the frame instance's
 wall time, accumulated from logged `IterationEnded.elapsedMs` so it survives resume, and enforced by a live timer (logged elapsed plus the current iteration's elapsed time) so a hung iteration still breaches. Instance wall time includes retry backoff and time the body's exit spends blocked on downstream backpressure; `elapsedMs` uses the engine clock and is not replayed. On breach: append
@@ -118,15 +118,14 @@ wall time, accumulated from logged `IterationEnded.elapsedMs` so it survives res
 return `cancelled`. Steps that ignore the signal are not awaited past `cancelGraceMs`. Aborted steps (cancel or budget) log nothing; after `RunCancelled` the recorder is closed and late completions are dropped.
 
 **Determinism.** A step's `fn` may be re-run after a crash. Time and randomness must come from `ctx.now()` /
-`ctx.random()`, which are logged as `SideEffect` on the first execution and returned from the log on re-execution. Keys are `now#i` / `random#i` per `(node, itemId)` where i is the call index, shared across attempts; only values flushed before the crash are replayed.
+`ctx.random()`, which are logged as `SideEffect` on the first execution and returned from the log on re-execution. Keys are `now#i` / `random#i` per `(node, itemId)` where i is the call index. The value cache is per `(node, itemId)`, shared across attempts (live retries included), and seeded from the log on resume for every item not yet committed (sources included); only values flushed before the crash are replayed.
 Anything else a step does is its own responsibility; it receives a stable `idempotencyKey` for that purpose.
 Guarantee: **at-least-once per step execution, exactly-once per committed step in the log.**
 
 **Resume.** On start, fold the log, then: committed steps are never re-executed (their logged outputs are
 re-injected downstream); steps `inFlight` (started, not committed) re-run with `attempt+1`; sources are re-invoked
-and the first `emitted` items are not logged again: they are delivered only to consumers that have neither committed nor started them (sources **must be deterministic given `params` and run input**; the
-engine keeps a running sha256 per source and compares it with the logged `ItemEmitted` values after those items, failing the run with
-`internal` on mismatch); frames re-enter at the logged iteration. A run with a `breached` frame instance is not resumable.
+and the first `emitted` items are not logged again. Resume **replays through the graph**: the run is wired exactly as a fresh run, and every action that already has an event (a source item, a committed step, a frame entry/iteration/exit) is delivered but not logged again, so a logged output reaches its consumers even if the crash came before they started it, and no event is ever logged twice. (Sources **must be deterministic given `params` and run input**; the
+engine keeps a running sha256 per source over the canonical JSON of each item, object keys sorted because Postgres `jsonb` does not preserve key order, and compares it with the logged `ItemEmitted` values after those items. A mismatch, fewer items than logged, or more items than logged after `SourceCompleted` fails the run `failed{internal}` naming the source.) Frames re-enter at the logged iteration: a `foreach`/`retry` instance re-runs its body (committed steps replay their outputs), and a `while`/`until` instance re-runs from iteration 1, rebuilding its state from the replayed iterations (predicates are pure; `maxIterations` counts replayed iterations); the time budget resumes from the logged `elapsedMs`. A run with a `breached` frame instance is not resumable: `executeRun` returns `failed{reason:'budget'}` naming the frame.
 
 **Recording.** Events are buffered and flushed when `maxEvents` or `maxMs` is reached, and always before: a sink
 step reports success, a terminal event, returning from `executeRun`. `append` uses `expectedSeq`; on
