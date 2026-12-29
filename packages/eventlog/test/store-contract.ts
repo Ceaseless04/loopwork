@@ -290,6 +290,65 @@ export function runStoreContract(name: string, makeStore: MakeStore, opts: { el6
       expect(stale).toBeInstanceOf(InvalidEventError);
     });
 
+
+    describe('NUL payloads', () => {
+      const nulItem = (): NewEvent => ({ type: 'ItemEmitted', node: 'src', itemId: 'src.out#0', value: 'a\u0000b' });
+      const expectBad = (err: unknown) => {
+        expect(err).toBeInstanceOf(InvalidEventError);
+        expect(err).toMatchObject({ code: 'E_BAD_EVENT' });
+      };
+
+      it('EL-2: NUL in a string value is InvalidEventError, writes nothing and leaves the run appendable', async () => {
+        const store = await make();
+        const id = randomUUID();
+        await store.create(id, created());
+        expectBad(await store.append(id, [nulItem()], { expectedSeq: 1 }).catch((e: unknown) => e));
+        expect(seqs(await collect(store.read(id)))).toEqual([1]);
+        expect(await store.append(id, [item(0)], { expectedSeq: 1 })).toEqual({ lastSeq: 2 });
+      });
+
+      it('EL-2: NUL in an object key is InvalidEventError', async () => {
+        const store = await make();
+        const id = randomUUID();
+        await store.create(id, created());
+        const e: NewEvent = { type: 'ItemEmitted', node: 'src', itemId: 'src.out#0', value: { ['k\u0000']: 1 } };
+        expectBad(await store.append(id, [e], { expectedSeq: 1 }).catch((x: unknown) => x));
+        expect(seqs(await collect(store.read(id)))).toEqual([1]);
+      });
+
+      it('EL-2: a batch with a NUL event writes none of its events', async () => {
+        const store = await make();
+        const id = randomUUID();
+        await store.create(id, created());
+        expectBad(await store.append(id, [item(0), nulItem()], { expectedSeq: 1 }).catch((e: unknown) => e));
+        expect(seqs(await collect(store.read(id)))).toEqual([1]);
+      });
+
+      it('EL-2: literal backslash-u0000 text is accepted and round-trips', async () => {
+        const store = await make();
+        const id = randomUUID();
+        await store.create(id, created());
+        const value = 'a\\u0000b';
+        await store.append(id, [{ type: 'ItemEmitted', node: 'src', itemId: 'src.out#0', value }], { expectedSeq: 1 });
+        const got = await collect(store.read(id, { fromSeq: 2 }));
+        expect(got[0]).toMatchObject({ value });
+      });
+
+      it('EL-2: create with NUL in RunCreated input is InvalidEventError and the run does not exist', async () => {
+        const store = await make();
+        const id = randomUUID();
+        expectBad(await store.create(id, { ...created(), input: 'x\u0000y' }).catch((e: unknown) => e));
+        expect(await store.getRun(id)).toBeUndefined();
+      });
+
+      it('EL-2: NUL validation runs after unknown run and before expectedSeq', async () => {
+        const store = await make();
+        const id = randomUUID();
+        expect(await store.append(id, [nulItem()], { expectedSeq: 7 }).catch((e: unknown) => e)).toBeInstanceOf(UnknownRunError);
+        await store.create(id, created());
+        expectBad(await store.append(id, [nulItem()], { expectedSeq: 7 }).catch((e: unknown) => e));
+      });
+    });
     it('EL-4: the resume attempt must exceed the highest RunStarted attempt seen', async () => {
       const store = await make();
       const id = randomUUID();

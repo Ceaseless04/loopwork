@@ -1,6 +1,6 @@
 import { EVENT_TYPES } from './events.js';
 import type { LoopworkEvent, NewEvent, RunRow, RunStatus } from './events.js';
-import { assertAppendAllowed, nextStatus } from './status.js';
+import { assertAppendAllowed, assertNoNul, nextStatus } from './status.js';
 import { InvalidEventError, RunExistsError, SeqConflictError, UnknownRunError } from './store.js';
 import type { EventStore } from './store.js';
 
@@ -19,6 +19,7 @@ export class MemoryStore implements EventStore {
   }
 
   async create(runId: string, first: Extract<NewEvent, { type: 'RunCreated' }>): Promise<void> {
+    assertNoNul(first);
     if (this.runs.has(runId)) throw new RunExistsError(`run ${runId} already exists`);
     const ts = this.now().toISOString();
     const row: RunRow = {
@@ -39,6 +40,7 @@ export class MemoryStore implements EventStore {
     if (!run) throw new UnknownRunError(`run ${runId} not found`);
     for (const e of events) {
       if (!(EVENT_TYPES as readonly string[]).includes(e.type)) throw new InvalidEventError(`unknown event type ${String(e.type)}`);
+      assertNoNul(e);
     }
     if (opts.expectedSeq !== run.row.lastSeq) {
       throw new SeqConflictError(`expected seq ${opts.expectedSeq}, run is at ${run.row.lastSeq}`);
