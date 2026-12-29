@@ -26,10 +26,16 @@ function allowlistBodies(toml: string): string[] {
 }
 
 describe('SC-4 check scripts', () => {
-  it('SC-4: check:fast, check:task and check:full equal the JSON block in CONSTRAINTS.md', () => {
-    const block = /```json\r?\n([\s\S]*?)```/.exec(read('CONSTRAINTS.md'));
-    expect(block).not.toBeNull();
-    const expected = (JSON.parse(block?.[1] ?? '') as { scripts: Record<string, string> }).scripts;
+  it('SC-4: check:fast, check:task and check:full equal the JSON blocks in CONSTRAINTS.md', () => {
+    const blocks = [...read('CONSTRAINTS.md').matchAll(/```json\r?\n([\s\S]*?)```/g)];
+    expect(blocks).toHaveLength(2);
+    const baseline = (JSON.parse(blocks[0]?.[1] ?? '') as { scripts: Record<string, string> }).scripts;
+    const tightening = (JSON.parse(blocks[1]?.[1] ?? '') as { scripts: Record<string, string> }).scripts;
+    expect(Object.keys(tightening)).toEqual(['check:task']);
+    const originalSteps = baseline['check:task']?.split(' && ') ?? [];
+    const tightenedSteps = tightening['check:task']?.split(' && ') ?? [];
+    expect(tightenedSteps.filter((step) => originalSteps.includes(step))).toEqual(originalSteps);
+    const expected = { ...baseline, ...tightening };
     const actual = rootScripts();
     for (const name of ['check:fast', 'check:task', 'check:full']) {
       expect(expected[name], `${name} in CONSTRAINTS.md`).toBeTypeOf('string');

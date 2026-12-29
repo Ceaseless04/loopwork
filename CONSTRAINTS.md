@@ -68,8 +68,17 @@ When a number improves, update it in the same PR. When it drops, that is the fin
 {
   "scripts": {
     "check:fast": "pnpm typecheck && pnpm lint && gitleaks detect --redact --no-banner && scripts/floor-guard.sh",
-    "check:task": "pnpm check:fast && pnpm test --coverage && node scripts/criteria-map.mjs && depcruise --validate",
+    "check:task": "pnpm check:fast && pnpm test --coverage && depcruise --validate",
     "check:full": "pnpm check:task && pnpm test:pg && pnpm test:e2e && semgrep scan --config p/default --config p/typescript --error && osv-scanner scan source -r ."
+  }
+}
+```
+The following tightens the task-stage script above; all other scripts remain unchanged:
+
+```json
+{
+  "scripts": {
+    "check:task": "pnpm check:fast && pnpm test --coverage && node scripts/criteria-map.mjs && depcruise --validate"
   }
 }
 ```
