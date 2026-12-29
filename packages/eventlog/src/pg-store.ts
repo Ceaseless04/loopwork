@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
 import { EVENT_TYPES } from './events.js';
 import type { LoopworkEvent, NewEvent, RunRow, RunStatus } from './events.js';
-import { assertAppendAllowed, nextStatus } from './status.js';
+import { assertAppendAllowed, assertNoNul, nextStatus } from './status.js';
 import { InvalidEventError, RunExistsError, SeqConflictError, UnknownRunError } from './store.js';
 import type { EventStore } from './store.js';
 
@@ -49,6 +49,7 @@ export class PgStore implements EventStore {
 
   async create(runId: string, first: Extract<NewEvent, { type: 'RunCreated' }>): Promise<void> {
     if (!UUID.test(runId)) throw new InvalidEventError(`run id ${runId} is not a uuid`);
+    assertNoNul(first);
     const ts = this.now().toISOString();
     await this.tx(async (c) => {
       try {
@@ -75,6 +76,7 @@ export class PgStore implements EventStore {
       if (!run) throw new UnknownRunError(`run ${runId} not found`);
       for (const e of events) {
         if (!(EVENT_TYPES as readonly string[]).includes(e.type)) throw new InvalidEventError(`unknown event type ${String(e.type)}`);
+      assertNoNul(e);
       }
       const lastSeq = num(run.last_seq);
       if (opts.expectedSeq !== lastSeq) throw new SeqConflictError(`expected seq ${opts.expectedSeq}, run is at ${lastSeq}`);

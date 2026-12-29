@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { LoopworkEvent, NewEvent } from '../src/events.js';
 import { applyEvent, emptyRunState, foldRun, sideEffectKey, statusOf } from '../src/fold.js';
 import type { RunState } from '../src/fold.js';
+import { InvalidEventError } from '../src/store.js';
 
 // Flow used by the main log: src -> m -> loop(foreach: b1 -> b2) -> snk.
 // Flattened scoped edge ids (format `${from.node}.${from.port}->${to.node}.${to.port}`, SPEC-graph-model.md):
@@ -738,6 +739,36 @@ describe('foldRun', () => {
     expect(s.sideEffects.get(sideEffectKey('n2', 'i', 'k'))).toBe(4);
     expect(s.sideEffects.get(sideEffectKey('a.b', 'c', 'k'))).toBe(1);
     expect(s.sideEffects.get(sideEffectKey('a', 'b.c', 'k'))).toBe(2);
+  });
+});
+
+describe('fold requires RunCreated first', () => {
+  const headless: NewEvent[] = [
+    runStarted(1),
+    { type: 'RunSucceeded' },
+    { type: 'RunFailed', reason: 'internal', message: 'x' },
+    { type: 'RunCancelled' },
+    { type: 'ItemEmitted', node: 'src', itemId: 'src.out#0', value: 1 },
+    { type: 'SourceCompleted', node: 'src', count: 1 },
+    stepStarted('m', 'i'),
+    stepOk('m', 'i'),
+    stepFailed('m', 'i', 1),
+    { type: 'SideEffect', node: 'm', itemId: 'i', key: 'k', value: 1 },
+    { type: 'FrameEntered', node: 'loop', itemId: 'i', frame: 'foreach' },
+    { type: 'IterationStarted', node: 'loop', itemId: 'i', iteration: 0 },
+    { type: 'IterationEnded', node: 'loop', itemId: 'i', iteration: 0, elapsedMs: 1 },
+    { type: 'FrameExited', node: 'loop', itemId: 'i', reason: 'success' },
+    { type: 'BudgetExceeded', node: 'loop', itemId: 'i', budget: 'iterations', limit: 1, used: 2 },
+  ];
+
+  it.each(headless.map((e) => [e.type, e] as const))('EL-7: %s as the first event throws InvalidEventError from foldRun and applyEvent without mutating state', (_t, e) => {
+    const log = toLog([e]);
+    expect(() => foldRun(log)).toThrow(InvalidEventError);
+    const s = emptyRunState();
+    const [ev] = log;
+    expect(() => applyEvent(s, ev as LoopworkEvent)).toThrow(InvalidEventError);
+    expect(s.lastSeq).toBe(0);
+    expect(s.status).toBe('queued');
   });
 });
 
