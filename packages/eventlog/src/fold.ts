@@ -1,6 +1,7 @@
 import type { Edge, Flow, FlowNode, JsonValue } from '@loopwork/graph';
 import type { LoopworkEvent, RunStatus } from './events.js';
 import { nextStatus } from './status.js';
+import { InvalidEventError } from './store.js';
 
 type Counter = { emitted: number; consumed: number };
 
@@ -130,6 +131,7 @@ function frameOf(state: RunState, id: string) {
 
 // Mutates and returns `state`.
 export function applyEvent(state: RunState, e: LoopworkEvent): RunState {
+  if (!state.flow && e.type !== 'RunCreated') throw new InvalidEventError(`${e.type} before RunCreated`); // flow is set only by RunCreated
   state.status = nextStatus(state.status, e);
   state.lastSeq = e.seq;
   let lookup = lookups.get(state);
