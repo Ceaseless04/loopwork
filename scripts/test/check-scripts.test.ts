@@ -38,8 +38,9 @@ describe('SC-4 check scripts', () => {
   });
 
   it('SC-4: check:task runs the criteria map and CI task job runs it', () => {
-    expect(rootScripts()['check:task']).toContain('node scripts/criteria-map.mjs');
-    expect(read('.github/workflows/ci.yml')).toContain('node scripts/criteria-map.mjs');
+    expect(rootScripts()['check:task']?.split(' && ')).toContain('node scripts/criteria-map.mjs');
+    const task = /^ {2}task:\r?\n([\s\S]*?)(?=^ {2}\S|(?![\s\S]))/m.exec(read('.github/workflows/ci.yml'))?.[1] ?? '';
+    expect(task.split(/\r?\n/)).toContain('      - run: node scripts/criteria-map.mjs');
   });
 
   it('FG-2: test:pg does not pass with no tests', () => {

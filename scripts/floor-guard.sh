@@ -57,6 +57,7 @@
 #   - a clean filter (filter=<name> attribute plus a local filter.<name>.clean command) rewrites worktree content before the diff and can hide even committed lines; a fresh checkout without that config is the backstop;
 #   - uncommitted edits to files marked --assume-unchanged / --skip-worktree (or reported unchanged by a core.fsmonitor hook) are not seen; committed content still is;
 #   - skip/todo set in a multi-line option object or via a variable is not seen;
+#   - skip/todo options on exotic call forms are not seen: computed keys, shorthand ({ skip }), generic type args (it<T>(...)), it.only/it.each(...)(...) calls;
 #   - gitignored files (.gitignore, core.excludesFile, info/exclude) are not scanned; with sparse-checkout, an untracked file outside the sparse set makes the guard exit 2;
 #   - when the base lacks CONSTRAINTS.md the whole new file is one zero-context hunk and fails constraints-weakened; the
 #     real flow always sets LOOPWORK_BASE_REF to a base that has it.
@@ -138,6 +139,12 @@ function hasexp(t,   s) {
   s = t; sub(/(^|[ \t;{})])\/\/.*$/, "", s); sub(/\/[*].*$/, "", s)
   return s ~ /(^|[^A-Za-z0-9_'"`])expect([.][A-Za-z]+)?[(]/
 }
+# skip/todo option object on an it/test/describe call line; a `skip: false` / `todo: false` negates only its own key.
+function skipopt(t,  u) {
+  if (t !~ /(^|[^A-Za-z0-9_$.])(it|test|describe)[ \t]*[(]/) return 0
+  u = t; gsub(/["']?(skip|todo)["']?[ \t]*:[ \t]*false/, "", u)
+  return u ~ /[{,][ \t]*["']?(skip|todo)["']?[ \t]*:[ \t]*[^ \t,}]/
+}
 function checkdeleted() { if (deleted && istest) viol("skipped-test", file, 1) }
 
 function added(t, ln,   lt, s, i) {
@@ -170,7 +177,7 @@ function added(t, ln,   lt, s, i) {
   if (isstdout && (t ~ /console[.](log|info|debug)/ || t ~ /(^|[^A-Za-z0-9_])process[.]stdout/ || t ~ /globalThis[.]console/ ||
       t ~ /=[ \t]*console[ \t]*([;,)]|$)/)) viol("stdout", file, ln)
   if (istest) {
-    if (t ~ /[.](skip|todo)[ \t]*[(.]/ || t ~ /[.](skipIf|runIf)[ \t]*[(]/ || (t ~ /[{,][ \t]*(skip|todo)[ \t]*:[ \t]*[^ \t,}]/ && t !~ /(skip|todo)[ \t]*:[ \t]*false/) || t ~ /(^|[^A-Za-z0-9_])x(it|describe|test)[(]/) viol("skipped-test", file, ln)
+    if (t ~ /[.](skip|todo)[ \t]*[(.]/ || t ~ /[.](skipIf|runIf)[ \t]*[(]/ || skipopt(t) || t ~ /(^|[^A-Za-z0-9_])x(it|describe|test)[(]/) viol("skipped-test", file, ln)
     if (hasexp(t)) addexp++
   }
   if (file == "CONSTRAINTS.md" && inexc && t ~ /[^ \t\r]/) viol("constraints-weakened", file, ln)

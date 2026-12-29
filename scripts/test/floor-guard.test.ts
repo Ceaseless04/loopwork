@@ -190,10 +190,11 @@ describe('SC-2 floor-guard.sh', () => {
   });
 
   it('FG-4: skipped-test rule fails .skipIf, .runIf and skip/todo option objects, not skip:false or other options', () => {
-    expectFails(runFixture('skipped-test-conditional'), 'skipped-test', at('packages/eventlog/test/conditional.test.ts', range(2, 6)));
+    expectFails(runFixture('skipped-test-conditional'), 'skipped-test', at('packages/eventlog/test/conditional.test.ts', [...range(2, 6), 9, 10]));
   });
 
   it('FG-4: Test-Change-Reason excuses conditional skips', () => {
+    expectFails(runFixture('skipped-test-conditional'), 'skipped-test', at('packages/eventlog/test/conditional.test.ts', [...range(2, 6), 9, 10]));
     expectPasses(runFixture('skipped-test-conditional', ['--commit-msg-file', commitMessage('reason-cond', REASON)]));
   });
 
