@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -34,6 +34,31 @@ describe('SC-4 check scripts', () => {
     for (const name of ['check:fast', 'check:task', 'check:full']) {
       expect(expected[name], `${name} in CONSTRAINTS.md`).toBeTypeOf('string');
       expect(actual[name], `${name} in package.json`).toBe(expected[name]);
+    }
+  });
+
+  it('SC-4: check:task runs the criteria map and CI task job runs it', () => {
+    expect(rootScripts()['check:task']).toContain('node scripts/criteria-map.mjs');
+    expect(read('.github/workflows/ci.yml')).toContain('node scripts/criteria-map.mjs');
+  });
+
+  it('FG-2: test:pg does not pass with no tests', () => {
+    expect(rootScripts()['test:pg']).not.toContain('--passWithNoTests');
+  });
+
+  it('FG-3: test:e2e may keep --passWithNoTests only while no *.e2e.test.ts exists', () => {
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name === 'dist' || e.name === '.git') continue;
+        const rel = path.posix.join(dir, e.name);
+        if (e.isDirectory()) walk(rel);
+        else if (e.name.endsWith('.e2e.test.ts')) found.push(rel);
+      }
+    };
+    walk('.');
+    if (found.length > 0) {
+      expect(rootScripts()['test:e2e'], `e2e tests exist (${found.join(', ')}): remove --passWithNoTests from test:e2e`).not.toContain('--passWithNoTests');
     }
   });
 
