@@ -1,9 +1,10 @@
 import { foldRun, MemoryStore, type LoopworkEvent, type NewEvent } from '@loopwork/eventlog';
-import type { JsonValue } from '@loopwork/graph';
+import { flow, type JsonValue } from '@loopwork/graph';
 import { describe, expect, it } from 'vitest';
 import { createBuiltins, executeRun, type NodeRegistry } from '../src/index.js';
-import { eventsOf, linearFlow, mulberry32, resumeFrom, startRun } from './helpers.js';
+import { eventsOf, frameKeys, foreachFrame, frameFlow, linearFlow, loopFrame, mulberry32, nestedFlow, nestedRegistry, resumeFrom, retryFrame, startRun } from './helpers.js';
 
+const any = {};
 const SEED = 0xec10;
 const DRAWS = 30;
 const ALL = process.env.LOOPWORK_EC10_ALL === '1';
@@ -133,6 +134,116 @@ describe('resume equivalence', () => {
       // `r` saw exactly the values whose own step was not already committed (same count, same values)
       expect([...seen, ...done].sort(), at).toEqual(everything);
       if (name === 'only-x') expect(seen.sort(), at).toEqual(everything);
+    }
+  });
+});
+
+describe('resume equivalence: frames', () => {
+  it('EC-10: flow B range>foreach>retry>while resumes equivalently with attempt-based flaky work', async () => {
+    // flow B: range(5) > foreach(c=2){ retry(max 4, emit-error){ while(below3){ flaky increment } } } > sink
+    const inner = loopFrame({ frame: 'while', condition: 'below3', maxIterations: 10, fn: 'flakyIncrement' });
+    const retry = retryFrame({ maxAttempts: 4, backoff: { kind: 'fixed', baseMs: 0 }, onExhausted: 'emit-error', nodes: { b: inner } });
+    const wf = frameFlow(foreachFrame({ concurrency: 2, nodes: { b: retry } }), 5);
+    const registry = nestedRegistry();
+    registry.map('flakyIncrement', async (item, ctx) => {
+      const match = /^src\.out#(\d+)/.exec(ctx.itemId);
+      if (ctx.attempt === 1 && match !== null && Number(match[1]) % 2 === 1) throw new Error('flaky first attempt');
+      return (item as number) + 1;
+    });
+
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, 'r', wf);
+    expect(await executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId: 'ref', expectedSeq, flush: FLUSH })).toEqual({ status: 'succeeded' });
+    const reference = (await eventsOf(store, 'r')).slice(0, -1);
+    const expected = committed(reference, 'flow B reference');
+    const rand = mulberry32(SEED);
+    const cuts = [...new Set([1, reference.length, ...Array.from({ length: 10 }, () => 2 + Math.floor(rand() * (reference.length - 2)))])];
+
+    for (const k of cuts) {
+      const at = `seed=${SEED},flow=B,k=${k}`;
+      const { outcome, events } = await resumeFrom(reference, k, wf, registry, { flush: FLUSH });
+      expect(outcome, `${at}: nested frame flow succeeds`).toEqual({ status: 'succeeded' });
+      expect(committed(events, at), `${at}: committed outputs are equivalent`).toEqual(expected);
+      expect(frameKeys(events), `${at}: frame events are not duplicated`).toEqual(frameKeys(reference));
+      expect(events.filter((e) => e.type === 'RunSucceeded'), `${at}: one terminal success`).toHaveLength(1);
+      expect([...foldRun(events).nodes.values()].every((n) => n.inFlight.size === 0), `${at}: no in-flight steps remain`).toBe(true);
+    }
+  });
+
+  it('EC-10: foreach>retry>while frame flow resumes to the uninterrupted run at every cut, with no frame event logged twice', async () => {
+    // flow=frames: range(3) > foreach(c=2){ retry(max 4, emit-error){ while(below3){ increment } } } > sink discard
+    const wf = nestedFlow(3);
+    const registry = nestedRegistry();
+
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, 'r', wf);
+    expect(await executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId: 'ref', expectedSeq, flush: FLUSH })).toEqual({ status: 'succeeded' });
+    const reference = (await eventsOf(store, 'r')).slice(0, -1); // drop RunSucceeded
+    const len = reference.length;
+    const expected = committed(reference, 'reference');
+    const refFrames = frameKeys(reference);
+    expect(refFrames.filter((f) => f.startsWith('FrameEntered')).length).toBe(9); // 3 instances each of F, F.b, F.b.b
+    expect(new Set(refFrames).size).toBe(refFrames.length);
+
+    const rand = mulberry32(SEED);
+    const ks = ALL
+      ? Array.from({ length: len }, (_, i) => i + 1)
+      : [...new Set([1, len, ...Array.from({ length: DRAWS }, () => 2 + Math.floor(rand() * (len - 2)))])];
+    const cuts = [...ks.map((k) => ({ k, flush: true })), { k: Math.floor(len / 2), flush: false }]; // the last cut runs on the default flush
+
+    for (const { k, flush } of cuts) {
+      const at = `seed=${SEED},flow=frames,k=${k}${flush ? '' : ',flush=default'}`;
+      const { outcome, events } = await resumeFrom(reference, k, wf, registry, flush ? { flush: FLUSH } : {});
+
+      expect(outcome, at).toEqual({ status: 'succeeded' });
+      expect(committed(events, at), at).toEqual(expected);
+      expect(frameKeys(events), `${at}: every frame event exactly once`).toEqual(refFrames);
+      expect(events.map((e) => e.seq), at).toEqual(events.map((_, i) => i + 1));
+      expect(events.filter((e) => e.type === 'RunSucceeded'), at).toHaveLength(1);
+      const attempts = events.flatMap((e) => (e.type === 'RunStarted' ? [e.attempt] : []));
+      expect(attempts, at).toEqual(attempts.map((_, i) => i + 1));
+      expect([...foldRun(events).nodes.values()].every((n) => n.inFlight.size === 0), at).toBe(true);
+    }
+  });
+
+  it('EC-10: flow C range>fan-out>foreach>retry(fail-run)>flaky resumes equivalently at every cut', async () => {
+    // flow C: range(4) > map fan (2 outputs) > foreach(c=2){ retry(max 4, fail-run){ flaky } } > sink
+    const wf = flow('f', 'F')
+      .source('src', { fn: 'range', params: { count: 4 }, out: any })
+      .map('fan', { fn: 'fanOut', in: any, out: any })
+      .frame('F', foreachFrame({ concurrency: 2, nodes: { b: retryFrame({ maxAttempts: 4, backoff: { kind: 'fixed', baseMs: 0 }, nodes: { b: { kind: 'map', fn: 'flaky', in: any, out: any } } }) } }))
+      .sink('snk', { fn: 'discard', in: any })
+      .edge('src.out', 'fan.in')
+      .edge('fan.out', 'F.in')
+      .edge('F.out', 'snk.in')
+      .build();
+    const registry = createBuiltins();
+    registry.map('fanOut', async (item) => [item as number, (item as number) + 10]);
+    registry.map('flaky', async (item, ctx) => {
+      const match = /fan\.out#(\d+)/.exec(ctx.itemId);
+      if (ctx.attempt === 1 && match !== null && Number(match[1]) % 2 === 1) throw new Error('flaky first attempt');
+      return item;
+    });
+
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, 'r', wf);
+    expect(await executeRun({ runId: 'r', store, registry, signal: new AbortController().signal, workerId: 'ref', expectedSeq, flush: FLUSH })).toEqual({ status: 'succeeded' });
+    const reference = (await eventsOf(store, 'r')).slice(0, -1);
+    expect(reference.some((e) => e.type === 'StepFailed' && e.willRetry), 'the reference run exercises retries').toBe(true);
+    const expected = committed(reference, 'flow C reference');
+    const rand = mulberry32(SEED);
+    const ks = ALL
+      ? Array.from({ length: reference.length }, (_, i) => i + 1)
+      : [...new Set([1, reference.length, ...Array.from({ length: DRAWS }, () => 2 + Math.floor(rand() * (reference.length - 2)))])];
+
+    for (const k of ks) {
+      const at = `seed=${SEED},flow=C,k=${k}`;
+      const { outcome, events } = await resumeFrom(reference, k, wf, registry, { flush: FLUSH });
+      expect(outcome, at).toEqual({ status: 'succeeded' });
+      expect(committed(events, at), `${at}: committed outputs are equivalent`).toEqual(expected);
+      expect(frameKeys(events), `${at}: every frame event exactly once`).toEqual(frameKeys(reference));
+      expect(events.filter((e) => e.type === 'RunSucceeded'), at).toHaveLength(1);
+      expect([...foldRun(events).nodes.values()].every((n) => n.inFlight.size === 0), at).toBe(true);
     }
   });
 });

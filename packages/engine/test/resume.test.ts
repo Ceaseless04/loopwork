@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MemoryStore, foldRun, type NewEvent } from '@loopwork/eventlog';
 import { describe, expect, it } from 'vitest';
-import { canonicalHash, decide, emptyPlan, planKey, readPlan, seedEffects } from '../src/resume.js';
+import { canonicalHash, decide, dedupeFrames, emptyPlan, planKey, readPlan, seedEffects } from '../src/resume.js';
 import { eventsOf, pipelineFlow, startRun } from './helpers.js';
 
 const RUN = 'r1';
@@ -216,6 +216,50 @@ describe('resume: decide', () => {
   });
 });
 
+describe('resume: decide with a retry policy', () => {
+  const policy = { maxAttempts: 3, backoff: { kind: 'fixed' as const, baseMs: 100 }, emitError: false };
+  const started = (attempt: number): NewEvent => ({ type: 'StepStarted', node: 'm', itemId: 'i0', attempt });
+  const failed = (attempt: number, willRetry: boolean): NewEvent => ({ type: 'StepFailed', node: 'm', itemId: 'i0', attempt, error: err, willRetry });
+
+  it('resume: a committed item is skipped regardless of the policy', async () => {
+    const plan = await readPlan(await logOf([started(1), { type: 'StepSucceeded', node: 'm', itemId: 'i0', outputs: [] }]), RUN);
+    expect(decide(plan, 'm', 'i0', { ...policy, emitError: true })).toEqual({ kind: 'skip', outputs: [] });
+  });
+
+  it('resume: a logged retryable failure resumes at attempt + 1 with the full backoff as waitMs', async () => {
+    const plan = await readPlan(await logOf([started(1), failed(1, true)]), RUN);
+    expect(decide(plan, 'm', 'i0', policy)).toEqual({ kind: 'run', attempt: 2, waitMs: 100 });
+  });
+
+  it('resume: exponential backoff is computed for the failed attempt', async () => {
+    const plan = await readPlan(await logOf([started(1), failed(1, true), started(2), failed(2, true)]), RUN);
+    expect(decide(plan, 'm', 'i0', { ...policy, backoff: { kind: 'exponential', baseMs: 100 } })).toEqual({ kind: 'run', attempt: 3, waitMs: 200 });
+  });
+
+  it('resume: an attempt interrupted below maxAttempts reruns at attempt + 1 without a wait', async () => {
+    const plan = await readPlan(await logOf([started(2)]), RUN);
+    expect(decide(plan, 'm', 'i0', policy)).toEqual({ kind: 'run', attempt: 3 });
+  });
+
+  it('resume: interrupted exactly at maxAttempts is interrupted, one below is not', async () => {
+    const plan = await readPlan(await logOf([started(3)]), RUN);
+    expect(decide(plan, 'm', 'i0', policy)).toEqual({ kind: 'interrupted', attempt: 3 });
+    expect(decide(plan, 'm', 'i0', { ...policy, maxAttempts: 4 })).toEqual({ kind: 'run', attempt: 4 });
+  });
+
+  it('resume: no policy never yields interrupted or failed', async () => {
+    const plan = await readPlan(await logOf([started(9)]), RUN);
+    expect(decide(plan, 'm', 'i0')).toEqual({ kind: 'run', attempt: 10 });
+  });
+
+  it('resume: a terminal failure is failed under emitError only; otherwise the step restarts with a fresh budget', async () => {
+    const plan = await readPlan(await logOf([started(3), failed(3, false)]), RUN);
+    expect(decide(plan, 'm', 'i0', { ...policy, emitError: true })).toEqual({ kind: 'failed', message: 'boom' });
+    expect(decide(plan, 'm', 'i0', policy)).toEqual({ kind: 'run', attempt: 1 });
+    expect(decide(plan, 'm', 'i0')).toEqual({ kind: 'run', attempt: 1 });
+  });
+});
+
 describe('resume: seedEffects', () => {
   it('resume: seedEffects seeds uncommitted items (steps and sources), parses node and itemId, and skips committed items', async () => {
     const stepItem = 'src.out#0>a.b#1'; // contains '.', '#' and '>'
@@ -239,5 +283,64 @@ describe('resume: seedEffects', () => {
     expect(seeded.get(planKey('src', 'src.out'))).toEqual(new Map([['now#0', 7]]));
     expect(seeded.has(planKey('m', 'src.out#1'))).toBe(false); // committed
     expect(seedEffects(emptyPlan()).size).toBe(0);
+  });
+});
+
+describe('resume: dedupeFrames', () => {
+  const frameLog: NewEvent[] = [
+    { type: 'FrameEntered', node: 'F', itemId: 'x', frame: 'while' },
+    { type: 'IterationStarted', node: 'F', itemId: 'x', iteration: 1 },
+    { type: 'IterationEnded', node: 'F', itemId: 'x', iteration: 1, elapsedMs: 5 },
+    { type: 'IterationStarted', node: 'F', itemId: 'x', iteration: 2 },
+    { type: 'FrameEntered', node: 'F', itemId: 'done', frame: 'while' },
+    { type: 'FrameExited', node: 'F', itemId: 'done', reason: 'condition', outputs: [{ port: 'out', itemId: 'done>F.out#0', value: 1 }] },
+  ];
+
+  /** Feeds `events` through `dedupeFrames` over the plan of `logged` and returns what reached the underlying emit. */
+  async function passed(logged: NewEvent[], events: NewEvent[]): Promise<NewEvent[]> {
+    const out: NewEvent[] = [];
+    const emit = dedupeFrames(await readPlan(await logOf(logged), RUN), (e) => void out.push(e));
+    for (const e of events) emit(e);
+    return out;
+  }
+
+  it('resume: dedupeFrames drops FrameEntered only for an instance the log holds', async () => {
+    const fresh: NewEvent = { type: 'FrameEntered', node: 'F', itemId: 'y', frame: 'while' };
+    expect(await passed(frameLog, [frameLog[0] as NewEvent, fresh, { type: 'FrameEntered', node: 'G', itemId: 'x', frame: 'while' }])).toEqual([fresh, { type: 'FrameEntered', node: 'G', itemId: 'x', frame: 'while' }]);
+  });
+
+  it('resume: dedupeFrames drops IterationStarted(n) for n <= started and IterationEnded(n) for n <= ended, per instance', async () => {
+    const ev = (type: 'IterationStarted' | 'IterationEnded', n: number, itemId = 'x'): NewEvent =>
+      type === 'IterationStarted' ? { type, node: 'F', itemId, iteration: n } : { type, node: 'F', itemId, iteration: n, elapsedMs: 1 };
+    const events = [ev('IterationStarted', 1), ev('IterationStarted', 2), ev('IterationStarted', 3), ev('IterationEnded', 1), ev('IterationEnded', 2), ev('IterationStarted', 1, 'other')];
+
+    expect(await passed(frameLog, events)).toEqual([ev('IterationStarted', 3), ev('IterationEnded', 2), ev('IterationStarted', 1, 'other')]);
+  });
+
+  it('resume: dedupeFrames drops FrameExited of an exited instance and passes it for a live one', async () => {
+    const again: NewEvent = { type: 'FrameExited', node: 'F', itemId: 'done', reason: 'condition' };
+    const live: NewEvent = { type: 'FrameExited', node: 'F', itemId: 'x', reason: 'condition' };
+
+    expect(await passed(frameLog, [again, live])).toEqual([live]);
+  });
+
+  it('resume: dedupeFrames always passes non-frame events and BudgetExceeded', async () => {
+    const events: NewEvent[] = [
+      { type: 'StepStarted', node: 'm', itemId: 'x', attempt: 1 },
+      { type: 'ItemEmitted', node: 'src', itemId: 'src.out#9', value: 9 },
+      { type: 'BudgetExceeded', node: 'F', itemId: 'x', budget: 'time', limit: 1, used: 2 },
+    ];
+
+    expect(await passed(frameLog, events)).toEqual(events);
+  });
+
+  it('resume: dedupeFrames over an empty plan passes everything', () => {
+    const out: NewEvent[] = [];
+    const emit = dedupeFrames(emptyPlan(), (e) => void out.push(e));
+    emit(frameLog[0] as NewEvent);
+    emit(frameLog[1] as NewEvent);
+    emit(frameLog[5] as NewEvent);
+
+    expect(out).toEqual([frameLog[0], frameLog[1], frameLog[5]]);
   });
 });

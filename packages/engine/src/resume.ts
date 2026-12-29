@@ -1,6 +1,7 @@
 import { createHash, type Hash } from 'node:crypto';
 import { applyEvent, emptyRunState, type EventStore, type NewEvent, type RunState } from '@loopwork/eventlog';
 import type { JsonValue } from '@loopwork/graph';
+import { backoffMs, type RetryScope } from './frames.js';
 
 export type Output = { port: string; itemId: string; value: JsonValue };
 export type FrameLog = { started: number; ended: number; elapsedMs: number; exited: boolean; reason?: string; outputs?: Output[] };
@@ -13,7 +14,12 @@ export type ResumePlan = {
   retrying: Set<string>;
   frames: Map<string, FrameLog>;
 };
-export type Decision = { kind: 'skip'; outputs: Output[] } | { kind: 'run'; attempt: number };
+export type RetryPolicy = { maxAttempts: number; backoff: RetryScope['backoff']; emitError: boolean };
+export type Decision =
+  | { kind: 'skip'; outputs: Output[] }
+  | { kind: 'run'; attempt: number; waitMs?: number } // waitMs: the full backoff after a logged retryable failure
+  | { kind: 'interrupted'; attempt: number } // the resumed attempt would exceed maxAttempts
+  | { kind: 'failed'; message: string }; // emit-error and the terminal failure is already logged
 
 export const planKey = (node: string, itemId: string): string => `${node}\0${itemId}`;
 
@@ -120,11 +126,32 @@ export function seedEffects(plan: ResumePlan): Map<string, Map<string, number>> 
   return seeded;
 }
 
-/** Skip a committed item, otherwise (re)run it at the attempt after the latest recorded start. */
-export function decide(plan: ResumePlan, node: string, itemId: string): Decision {
-  if (plan.state.committed.has(planKey(node, itemId))) return { kind: 'skip', outputs: plan.outputs.get(planKey(node, itemId)) ?? [] };
-  const started = plan.state.nodes.get(node)?.inFlight.get(itemId);
-  return { kind: 'run', attempt: started === undefined ? 1 : started + 1 };
+/** Wraps `emit` so frame events already in the log (FrameEntered, IterationStarted/Ended up to the logged number, FrameExited) are not logged twice. */
+export function dedupeFrames(plan: ResumePlan, emit: (e: NewEvent) => void): (e: NewEvent) => void {
+  return (e) => {
+    if (e.type === 'FrameEntered' || e.type === 'IterationStarted' || e.type === 'IterationEnded' || e.type === 'FrameExited') {
+      const f = plan.frames.get(planKey(e.node, e.itemId));
+      if (f) {
+        if (e.type === 'FrameEntered') return;
+        if (e.type === 'IterationStarted' && e.iteration <= f.started) return;
+        if (e.type === 'IterationEnded' && e.iteration <= f.ended) return;
+        if (e.type === 'FrameExited' && f.exited) return;
+      }
+    }
+    emit(e);
+  };
+}
+
+/** Skip a committed item, otherwise (re)run it at the attempt after the latest recorded start; `retry` adds the retry crash windows. */
+export function decide(plan: ResumePlan, node: string, itemId: string, retry?: RetryPolicy): Decision {
+  const key = planKey(node, itemId);
+  if (plan.state.committed.has(key)) return { kind: 'skip', outputs: plan.outputs.get(key) ?? [] };
+  const failed = plan.finalFailed.get(key);
+  if (retry?.emitError && failed !== undefined) return { kind: 'failed', message: failed };
+  const last = plan.state.nodes.get(node)?.inFlight.get(itemId);
+  if (last === undefined) return { kind: 'run', attempt: 1 };
+  if (retry && last + 1 > retry.maxAttempts) return { kind: 'interrupted', attempt: last };
+  return plan.retrying.has(key) && retry ? { kind: 'run', attempt: last + 1, waitMs: backoffMs(retry.backoff, last) } : { kind: 'run', attempt: last + 1 };
 }
 
 /**

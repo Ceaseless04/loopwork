@@ -64,6 +64,7 @@ export async function withInstance(
   iteration: number,
   loggedElapsedMs: number,
   run: (inst: Instance, t0: number) => Promise<void>,
+  exited = false, // already exited in the log: arm no time budget
 ): Promise<void> {
   await h.rec.ready();
   if (h.signal.aborted) return;
@@ -74,11 +75,11 @@ export async function withInstance(
     h.emit({ type: 'FrameEntered', node: f.id, itemId: inst.itemId, frame: f.node.frame });
     const limit = f.node.budgets.maxDurationMs;
     // Log-then-stop in one tick: BudgetExceeded is emitted before fail() aborts the run (emit drops after the abort).
-    inst.timer = setTimeout(() => {
+    if (!exited) inst.timer = setTimeout(() => {
       if (h.signal.aborted) return;
       h.emit({ type: 'BudgetExceeded', node: f.id, itemId: inst.itemId, budget: 'time', limit, used: loggedElapsedMs + elapsed(t0) });
       h.fail('budget', `frame "${f.id}" exceeded its time budget (maxDurationMs=${limit})`, f.id);
-    }, limit - loggedElapsedMs);
+    }, Math.max(0, limit - loggedElapsedMs));
     await run(inst, t0);
   } finally {
     clearTimeout(inst.timer);
@@ -97,6 +98,7 @@ export function runInstance(
   runBody: (inst: Instance) => Promise<void>,
   iteration = 1,
   loggedElapsedMs = 0,
+  exited = false,
 ): Promise<void> {
   return withInstance(h, f, item, iteration, loggedElapsedMs, async (inst, t0) => {
     h.emit({ type: 'IterationStarted', node: f.id, itemId: inst.itemId, iteration });
@@ -112,5 +114,5 @@ export function runInstance(
       return;
     }
     h.emit({ type: 'FrameExited', node: f.id, itemId: inst.itemId, reason: f.node.frame === 'retry' ? 'success' : 'input-done' });
-  });
+  }, exited);
 }

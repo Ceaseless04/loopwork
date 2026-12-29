@@ -5,7 +5,7 @@ import type { Recorder } from './recorder.js';
 import type { Item, NodeKind, NodeRegistry, StepContext } from './registry.js';
 import { backoffMs, runInstance, sleep, type Instance, type RetryScope } from './frames.js';
 import { runLoopInstance } from './loops.js';
-import { decide, planKey, replaySource, seedEffects, type ResumePlan } from './resume.js';
+import { decide, dedupeFrames, planKey, replaySource, seedEffects, type ResumePlan } from './resume.js';
 import { chain, createLimiter, runHeld, runPool, type Limiter } from './scheduler.js';
 
 /** Run-wide state shared by every scope: one abort signal, recorder, global limiter and channel set. */
@@ -152,6 +152,8 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
       if (n.kind === 'map' || n.kind === 'sink') {
         const eff = n.concurrency ?? defaultConcurrency ?? 1; // one effective value for the shared limiter and this instance's workers
         const stepLimiter = prefix === '' ? limiter : chain(nodeLimiterOf(sid, eff), limiter);
+        const policy = retry && { maxAttempts: retry.maxAttempts, backoff: retry.backoff, emitError: retry.exhaust !== undefined };
+        const exhaust = (message: string): void | Promise<void> => (retry?.exhaust ? retry.exhaust(message) : env.fail('step', message, sid)); // emit-error: siblings keep draining, the instance exits retries-exhausted
         const runStep = async ({ itemId, value }: Item, attempt: number): Promise<void | (() => Promise<void>)> => {
           const ctx = makeCtx(sid, itemId, attempt);
           emit({ type: 'StepStarted', node: sid, itemId, attempt: ctx.attempt });
@@ -191,8 +193,7 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
             });
             if (!willRetry) {
               effects.delete(planKey(sid, itemId));
-              if (retry?.exhaust) return retry.exhaust(error.message); // emit-error: siblings keep draining, the instance exits retries-exhausted
-              return env.fail('step', error.message, sid);
+              return exhaust(error.message);
             }
             return async () => {
               try {
@@ -213,7 +214,27 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
             limiter: stepLimiter,
             signal,
             handle: async (item) => {
-              const d = decide(env.plan, sid, item.itemId);
+              const d = decide(env.plan, sid, item.itemId, policy);
+              if (d.kind === 'failed') return retry!.exhaust!(d.message);
+              if (d.kind === 'interrupted') {
+                const message = `step interrupted by a crash on its last attempt (maxAttempts=${policy!.maxAttempts})`;
+                emit({ type: 'StepFailed', node: sid, itemId: item.itemId, attempt: d.attempt, error: { name: 'InterruptedError', message }, willRetry: false });
+                effects.delete(planKey(sid, item.itemId));
+                return exhaust(message);
+              }
+              if (d.kind === 'run' && d.waitMs !== undefined) {
+                const { attempt, waitMs } = d;
+                return async () => {
+                  try {
+                    await sleep(waitMs, signal); // holds no permit: continuations run after release
+                  } catch (e) {
+                    if (signal.aborted) return;
+                    throw e;
+                  }
+                  const next = await runHeld(stepLimiter, (it) => runStep(it, attempt), item, signal);
+                  if (next) await next();
+                };
+              }
               if (d.kind === 'run') return runStep(item, d.attempt);
               return async () => {
                 for (const o of d.outputs) {
@@ -230,10 +251,13 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
         const frameLimiter = n.frame === 'foreach' ? nodeLimiterOf(sid, concurrency) : createLimiter(concurrency);
         const instances = new Map<string, Instance>();
         const entryPort = `${sid}.${n.body.entry.node}.${n.body.entry.port}`;
+        const logOf = (itemId: string) => env.plan.frames.get(planKey(sid, itemId));
         const bodyDefault = n.frame === 'foreach' ? concurrency : defaultConcurrency; // any other body inherits its parent's
         /** Runs the body once on `entry` (default: the instance's item); with `collect` its exit items are gathered instead of sent on `out`. */
         const runBody = async (inst: Instance, entry: Item = { itemId: inst.itemId, value: inst.value }, collect?: Item[]): Promise<void> => {
           if (signal.aborted) return;
+          const log = logOf(inst.itemId);
+          if (n.frame === 'retry' && log?.exited && log.reason === 'retries-exhausted') inst.exhausted = { message: (log.outputs?.[0]?.value as { message: string }).message }; // resume exhausted
           const bodyRetry: RetryScope | undefined =
             n.frame === 'retry'
               ? {
@@ -259,7 +283,7 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
             sub.dispose();
           }
         };
-        const host = { rec, emit, signal, fail: env.fail, send: (port: string, it: Item) => sendTo(`${sid}.${port}`, it) };
+        const host = { rec, emit: dedupeFrames(env.plan, emit), signal, fail: env.fail, send: (port: string, it: Item) => sendTo(`${sid}.${port}`, it) };
         const loop =
           n.frame === 'while' || n.frame === 'until'
             ? {
@@ -272,6 +296,11 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
                     return runBody(inst, e, out).then(() => out);
                   },
                   abandoned: () => retry?.exhausted() ?? false,
+                  exited: (itemId: string) => {
+                    const log = logOf(itemId);
+                    return log?.exited ? { ...(log.outputs?.[0] && { output: log.outputs[0] }) } : undefined;
+                  },
+                  loggedElapsedMs: (itemId: string) => logOf(itemId)?.elapsedMs ?? 0,
                 },
               }
             : undefined;
@@ -281,7 +310,7 @@ export function createRunScope(env: ScopeEnv): (o: ScopeOpts) => Scope {
             concurrency,
             limiter: frameLimiter, // the instance holds only the frame's permit, never a global one
             signal,
-            handle: (item) => (loop ? runLoopInstance(host, { id: sid, node: loop.node, instances }, item, loop.ops) : runInstance(host, { id: sid, node: n, instances }, item, runBody)),
+            handle: (item) => (loop ? runLoopInstance(host, { id: sid, node: loop.node, instances }, item, loop.ops) : runInstance(host, { id: sid, node: n, instances }, item, runBody, 1, logOf(item.itemId)?.elapsedMs ?? 0, logOf(item.itemId)?.exited ?? false)),
           }).then(() => releaseOutputs(sid)),
         );
       }

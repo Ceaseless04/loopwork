@@ -309,7 +309,7 @@ describe('while/until frames', () => {
 });
 
 describe('nested loops', () => {
-  it('EC-15: nested frames (foreach > retry > while) execute, retrying a flaky step inside an iteration; the resume half lands in slice 5', async () => {
+  it('EC-15: nested frames (foreach > retry > while) execute, retrying a flaky step inside an iteration', async () => {
     const seen = new Map<string, number>();
     const registry = loopRegistry();
     registry.map('flaky', async (item, ctx) => {
