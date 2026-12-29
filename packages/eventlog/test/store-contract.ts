@@ -324,6 +324,16 @@ export function runStoreContract(name: string, makeStore: MakeStore, opts: { el6
         expect(seqs(await collect(store.read(id)))).toEqual([1]);
       });
 
+      it('EL-2: NUL after literal backslashes is still InvalidEventError', async () => {
+        const store = await make();
+        const id = randomUUID();
+        await store.create(id, created());
+        for (const value of ['a\\\u0000b', 'a\\\\\u0000b']) {
+          expectBad(await store.append(id, [{ type: 'ItemEmitted', node: 'src', itemId: 'src.out#0', value }], { expectedSeq: 1 }).catch((e: unknown) => e));
+        }
+        expect(seqs(await collect(store.read(id)))).toEqual([1]);
+      });
+
       it('EL-2: literal backslash-u0000 text is accepted and round-trips', async () => {
         const store = await make();
         const id = randomUUID();
