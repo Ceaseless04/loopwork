@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const range = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
-// Engine-core ids are listed literally: the remaining criteria (EC-11, EC-13) land in later slices, each appending its own.
+// Engine-core ids are listed literally: the remaining criteria (EC-13) land in later slices, each appending its own.
 export const EXPECTED_IDS = [
   ...range('SC', 7),
   ...range('GM', 9),
