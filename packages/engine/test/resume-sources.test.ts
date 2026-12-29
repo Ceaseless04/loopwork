@@ -140,6 +140,12 @@ describe('resume: sources', () => {
     expect(digest(live)).toBe(digest(JSON.parse(JSON.stringify(live)) as JsonValue));
   });
 
+  it('canonicalHash: a plain value keeps its pre-change digest (old logs still match)', () => {
+    const h = createHash('sha256');
+    canonicalHash(h, { b: { d: 2, c: 1 }, a: [1, 'x', null, true] });
+    expect(h.digest('hex')).toBe('3b556e9e20bb4ca71f34fd9ec092e968acf5d41aabd8befdc546a290ac4bda22');
+  });
+
   it('resume: aborting during source replay ends the run cancelled without logging SourceCompleted', async () => {
     const ac = new AbortController();
     const registry = createBuiltins();
