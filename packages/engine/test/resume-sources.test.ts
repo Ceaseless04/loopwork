@@ -1,7 +1,9 @@
 import { MemoryStore, type NewEvent } from '@loopwork/eventlog';
 import type { JsonValue } from '@loopwork/graph';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createBuiltins, executeRun, type NodeRegistry, type RunOutcome } from '../src/index.js';
+import { canonicalHash } from '../src/resume.js';
 import { eventsOf, linearFlow, startRun } from './helpers.js';
 
 const wf = linearFlow({ source: { fn: 'items' }, maps: [{ id: 'm', fn: 'identity' }], sink: { fn: 'rec' } });
@@ -107,6 +109,35 @@ describe('resume: sources', () => {
     expect(message).toContain('not deterministic');
     expect(count(events, 'ItemEmitted')).toBe(1);
     expect(count(events, 'SourceCompleted')).toBe(tail.length);
+  });
+
+  it.each([
+    ['an undefined object property', { a: 1, b: undefined } as unknown as JsonValue, { a: 1 }],
+    ['an undefined array element', [1, undefined] as unknown as JsonValue, [1, null]],
+    ['a Date', new Date(0) as unknown as JsonValue, '1970-01-01T00:00:00.000Z'],
+  ])('resume: a source yielding %s matches its JSON-logged form and is not non-deterministic', async (_name, live, logged) => {
+    const { registry } = setup([live]);
+    const { outcome, events } = await resume(emitted([logged]), registry);
+
+    expect(outcome).not.toMatchObject({ status: 'failed', reason: 'internal' });
+    expect(events.some((e) => e.type === 'RunFailed')).toBe(false);
+  });
+
+  it('resume: a source whose value differs after the JSON round trip still fails non-deterministic', async () => {
+    const { registry } = setup([{ a: 2, b: undefined } as unknown as JsonValue]);
+    const { outcome } = await resume(emitted([{ a: 1 }]), registry);
+
+    expect(outcome).toMatchObject({ status: 'failed', reason: 'internal', node: 'src' });
+  });
+
+  it('canonicalHash: a live value hashes like its JSON round trip', () => {
+    const live = { a: 1, b: undefined, c: [1, undefined], d: new Date(0) } as unknown as JsonValue;
+    const digest = (v: JsonValue): string => {
+      const h = createHash('sha256');
+      canonicalHash(h, v);
+      return h.digest('hex');
+    };
+    expect(digest(live)).toBe(digest(JSON.parse(JSON.stringify(live)) as JsonValue));
   });
 
   it('resume: aborting during source replay ends the run cancelled without logging SourceCompleted', async () => {

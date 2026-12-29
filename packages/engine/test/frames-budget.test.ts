@@ -149,4 +149,28 @@ describe('frame time budget', () => {
     expect(events.at(-1)).toMatchObject({ type: 'RunFailed', reason: 'budget' });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('a maxDurationMs above 2^31-1 does not fire early (Node clamps such timers to 1 ms)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let started = false;
+    const registry = createBuiltins();
+    registry.map('stall', async (item, ctx) => {
+      started = true;
+      await untilAborted(ctx.signal);
+      return item;
+    });
+    const run = await start(frameFlow(withBudget(foreachFrame({ concurrency: 1, fn: 'stall' }), 2 ** 31 + 1000)), registry);
+    try {
+      await until(() => started);
+      await vi.advanceTimersByTimeAsync(10);
+      await tick();
+      expect(run.outcome()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2 ** 31 - 1);
+      await tick();
+      expect(run.outcome()).toBeUndefined();
+      expect((await run.events()).some((e) => e.type === 'BudgetExceeded')).toBe(false);
+    } finally {
+      run.stop();
+    }
+  });
 });
