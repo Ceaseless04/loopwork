@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -26,14 +26,46 @@ function allowlistBodies(toml: string): string[] {
 }
 
 describe('SC-4 check scripts', () => {
-  it('SC-4: check:fast, check:task and check:full equal the JSON block in CONSTRAINTS.md', () => {
-    const block = /```json\r?\n([\s\S]*?)```/.exec(read('CONSTRAINTS.md'));
-    expect(block).not.toBeNull();
-    const expected = (JSON.parse(block?.[1] ?? '') as { scripts: Record<string, string> }).scripts;
+  it('SC-4: check:fast, check:task and check:full equal the JSON blocks in CONSTRAINTS.md', () => {
+    const blocks = [...read('CONSTRAINTS.md').matchAll(/```json\r?\n([\s\S]*?)```/g)];
+    expect(blocks).toHaveLength(2);
+    const baseline = (JSON.parse(blocks[0]?.[1] ?? '') as { scripts: Record<string, string> }).scripts;
+    const tightening = (JSON.parse(blocks[1]?.[1] ?? '') as { scripts: Record<string, string> }).scripts;
+    expect(Object.keys(tightening)).toEqual(['check:task']);
+    const originalSteps = baseline['check:task']?.split(' && ') ?? [];
+    const tightenedSteps = tightening['check:task']?.split(' && ') ?? [];
+    expect(tightenedSteps.filter((step) => originalSteps.includes(step))).toEqual(originalSteps);
+    const expected = { ...baseline, ...tightening };
     const actual = rootScripts();
     for (const name of ['check:fast', 'check:task', 'check:full']) {
       expect(expected[name], `${name} in CONSTRAINTS.md`).toBeTypeOf('string');
       expect(actual[name], `${name} in package.json`).toBe(expected[name]);
+    }
+  });
+
+  it('SC-4: check:task runs the criteria map and CI task job runs it', () => {
+    expect(rootScripts()['check:task']?.split(' && ')).toContain('node scripts/criteria-map.mjs');
+    const task = /^ {2}task:\r?\n([\s\S]*?)(?=^ {2}\S|(?![\s\S]))/m.exec(read('.github/workflows/ci.yml'))?.[1] ?? '';
+    expect(task.split(/\r?\n/)).toContain('      - run: node scripts/criteria-map.mjs');
+  });
+
+  it('FG-2: test:pg does not pass with no tests', () => {
+    expect(rootScripts()['test:pg']).not.toContain('--passWithNoTests');
+  });
+
+  it('FG-3: test:e2e may keep --passWithNoTests only while no *.e2e.test.ts exists', () => {
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name === 'dist' || e.name === '.git') continue;
+        const rel = path.posix.join(dir, e.name);
+        if (e.isDirectory()) walk(rel);
+        else if (e.name.endsWith('.e2e.test.ts')) found.push(rel);
+      }
+    };
+    walk('.');
+    if (found.length > 0) {
+      expect(rootScripts()['test:e2e'], `e2e tests exist (${found.join(', ')}): remove --passWithNoTests from test:e2e`).not.toContain('--passWithNoTests');
     }
   });
 

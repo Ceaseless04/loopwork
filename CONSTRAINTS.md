@@ -73,7 +73,17 @@ When a number improves, update it in the same PR. When it drops, that is the fin
   }
 }
 ```
+The following tightens the task-stage script above; all other scripts remain unchanged:
+
+```json
+{
+  "scripts": {
+    "check:task": "pnpm check:fast && pnpm test --coverage && node scripts/criteria-map.mjs && depcruise --validate"
+  }
+}
+```
 `check:fast` after each edit (changed files only), `check:task` when a task is declared done, `check:full` and axe in CI. Postgres-backed tests (`*.pg.test.ts`) and the e2e gate run in CI and in `/develop`'s `dev-tester` stage, not in the 90 s task-end budget.
+The e2e gate is vacuous (`--passWithNoTests`) until the first `*.e2e.test.ts` lands; the check-scripts test then forces removing the flag.
 
 ## Guarding the bar
 

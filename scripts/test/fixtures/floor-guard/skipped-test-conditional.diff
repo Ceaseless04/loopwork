@@ -1,0 +1,18 @@
+diff --git a/packages/eventlog/test/conditional.test.ts b/packages/eventlog/test/conditional.test.ts
+new file mode 100644
+index 0000000..6928988
+--- /dev/null
++++ b/packages/eventlog/test/conditional.test.ts
+@@ -0,0 +1,12 @@
++import { describe, it, test } from "vitest";
++it.skipIf(c)("a", () => {});
++describe.skipIf(c)("b", () => {});
++test.runIf(false)("c", () => {});
++it("d", { skip: true }, () => {});
++it("e", { todo: true }, () => {});
++it("f", { skip: false }, () => {});
++it("g", { timeout: 5 }, () => {});
++it("h", { "skip": true }, () => {});
++it("i", { skip: false, todo: true }, () => {});
++paginate({ skip: 10 });
++const o = { skip: true };

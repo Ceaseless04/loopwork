@@ -80,6 +80,7 @@ jobs:
           if [[ ! "$LOOPWORK_BASE_REF" =~ [1-9a-f] ]]; then LOOPWORK_BASE_REF=$(git rev-parse HEAD^); export LOOPWORK_BASE_REF; fi
           pnpm test --coverage
       - run: pnpm check:arch
+      - run: node scripts/criteria-map.mjs
 
   pg:
     runs-on: ubuntu-24.04
