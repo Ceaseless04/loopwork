@@ -39,3 +39,8 @@ export function assertAppendAllowed(current: RunStatus, lastAttempt: number, eve
     status = nextStatus(status, e);
   }
 }
+
+// Postgres jsonb/text cannot store U+0000; reject it in both stores. The lookbehind skips an escaped backslash followed by literal "u0000" text.
+export function assertNoNul(e: NewEvent): void {
+  if (/(?<!\\)(?:\\\\)*\\u0000/.test(JSON.stringify(e))) throw new InvalidEventError('event payload contains U+0000');
+}
