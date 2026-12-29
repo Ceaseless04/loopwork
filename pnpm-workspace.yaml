@@ -4,7 +4,10 @@ packages:
   - "integrations/*"
   - "tests/*"
 overrides:
-  minimatch@10.2.6: 11.0.1
+  minimatch@10.2.6: 11.0.10
+  cross-spawn@7.0.6: 7.1.1
+  semver@7.8.5: 7.8.6
+  vite@8.3.4: 8.3.7
 # pnpm 12 hoists nothing by default; @types/node arrives transitively via @types/pg/vitest and is required for types:["node"].
 publicHoistPattern:
   - "@types/node"
