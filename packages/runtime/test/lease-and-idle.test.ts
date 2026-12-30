@@ -122,4 +122,46 @@ describe('lease and idle timing (fake queue, real timers, monotonic clock)', () 
     expect(exitedAt - finishedAt).toBeGreaterThanOrEqual(IDLE - 10);
     expect(exitedAt - finishedAt).toBeLessThanOrEqual(IDLE + 5000);
   }, 30_000);
+  it('a hung claim does not block stop, and a job it later lands is released', async () => {
+    let land!: (c: typeof claim) => void;
+    const released: string[] = [];
+    const { queue } = fakeQueue({
+      claim: () => new Promise((r) => (land = r)),
+      release: async (o) => (released.push(o.runId), true),
+    });
+    const { store, registry } = await setup(async () => {});
+    const ac = new AbortController();
+    const done = runWorkerWith(queue, { store, registry, workerId: 'w1', leaseMs: 1000, heartbeatMs: 100, pollMs: 20, signal: ac.signal, log: silent });
+    await sleep(50);
+    ac.abort();
+    await done;
+    land(claim);
+    await sleep(20);
+    expect(released).toEqual([R]);
+  }, 30_000);
+
+  it('a hung run is abandoned after about leaseMs and stops heartbeating', async () => {
+    const LEASE = 400;
+    let beats = 0;
+    let running!: () => void;
+    const started = new Promise<void>((r) => (running = r));
+    let handed = false;
+    const { queue } = fakeQueue({
+      claim: async () => (handed ? undefined : ((handed = true), claim)),
+      heartbeat: async () => (beats++, true),
+    });
+    const { store, registry } = await setup(() => (running(), new Promise<void>(() => {})));
+    const ac = new AbortController();
+    const done = runWorkerWith(queue, { store, registry, workerId: 'w1', leaseMs: LEASE, heartbeatMs: 50, pollMs: 20, cancelGraceMs: 60_000, signal: ac.signal, log: silent });
+    await started;
+    const t0 = performance.now();
+    ac.abort();
+    await done;
+    const took = performance.now() - t0;
+    expect(took).toBeGreaterThanOrEqual(LEASE - 50);
+    expect(took).toBeLessThan(LEASE + 2000);
+    const after = beats;
+    await sleep(300);
+    expect(beats).toBe(after);
+  }, 30_000);
 });

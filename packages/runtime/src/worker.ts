@@ -105,12 +105,19 @@ export async function runWorkerWith(queue: WorkerQueue, opts: Omit<RunWorkerOpti
   if (signal.aborted) return;
   touch();
   const beat = setInterval(touch, heartbeatMs);
+  const aborted = new Promise<undefined>((resolve) => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
 
   try {
     while (!signal.aborted) {
       if (active.size < maxConcurrentRuns) {
         try {
-          const claimed = await queue.claim({ workerId, leaseMs });
+          const pending = queue.claim({ workerId, leaseMs });
+          const claimed = await Promise.race([pending, aborted]);
+          if (signal.aborted) {
+            // the abandoned claim may still land a job: hand it straight back
+            pending.then((c) => c && queue.release({ runId: c.runId, workerId })).catch(() => {});
+            break;
+          }
           if (claimed) {
             const handle = runClaimed(deps, claimed);
             active.add(handle);
@@ -129,9 +136,17 @@ export async function runWorkerWith(queue: WorkerQueue, opts: Omit<RunWorkerOpti
       await sleep(pollMs, signal);
     }
   } finally {
-    clearInterval(beat);
     const handles = [...active];
     for (const h of handles) h.stop();
-    await Promise.all(handles.map((h) => h.done));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => (timer = setTimeout(() => resolve('timeout'), leaseMs)));
+    const drained = await Promise.race([Promise.all(handles.map((h) => h.done)).then(() => 'ok' as const), timeout]);
+    clearTimeout(timer);
+    if (drained === 'timeout') {
+      // the lease lapses and another worker takes over
+      log.error('drain timed out, abandoning runs');
+      for (const h of handles) h.abandon();
+    }
+    clearInterval(beat);
   }
 }

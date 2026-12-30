@@ -25,6 +25,8 @@ export type RunDeps = {
 export interface RunHandle {
   readonly done: Promise<void>;
   stop(): void;
+  /** Gives up on a hung run: fences its store writes and stops its timers so the lease can lapse. */
+  abandon(): void;
 }
 
 /** Runs one claimed job: barrier (getRun -> heartbeat), guards, executor under a gate, then complete/release. Never rejects. */
@@ -35,6 +37,7 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
   const gate = createGate(deps.store);
   const ctrl = new AbortController();
   const timers: ReturnType<typeof setInterval>[] = [];
+  let abandoned = false;
 
   const stop = (): void => {
     gate.set('drain');
@@ -43,6 +46,11 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
   const lose = (): void => {
     gate.set('lost');
     ctrl.abort();
+  };
+  const abandon = (): void => {
+    abandoned = true;
+    lose();
+    timers.forEach(clearInterval);
   };
   const complete = async (): Promise<void> => {
     if (!(await queue.complete(lease))) log.warn('complete returned false', { runId });
@@ -59,6 +67,7 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
   };
   /** Runs `fn` every `ms`, never overlapping itself. */
   const every = (ms: number, what: string, fn: () => Promise<void>): void => {
+    if (abandoned) return;
     let busy = false;
     timers.push(
       setInterval(() => {
@@ -74,6 +83,7 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
   const run = async (): Promise<void> => {
     const row = await deps.store.getRun(runId);
     if (!row) throw new Error(`unknown run ${runId}`);
+    if (abandoned) return;
     if (!(await queue.heartbeat({ ...lease, leaseMs: deps.leaseMs }))) return; // barrier: lease not ours
     let lastOk = performance.now();
 
@@ -121,5 +131,5 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
   const done = run()
     .catch((e: unknown) => log.error('run failed', { runId, error: String(e) }))
     .finally(() => timers.forEach(clearInterval));
-  return { done, stop };
+  return { done, stop, abandon };
 }
