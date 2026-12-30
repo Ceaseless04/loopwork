@@ -75,7 +75,7 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
     const row = await deps.store.getRun(runId);
     if (!row) throw new Error(`unknown run ${runId}`);
     if (!(await queue.heartbeat({ ...lease, leaseMs: deps.leaseMs }))) return; // barrier: lease not ours
-    let lastOk = Date.now();
+    let lastOk = performance.now();
 
     if (row.status === 'succeeded' || row.status === 'failed' || row.status === 'cancelled') return complete();
     if (claimed.cancelRequested) return finishWith({ type: 'RunCancelled' }, row.lastSeq);
@@ -90,11 +90,11 @@ export function runClaimed(deps: RunDeps, claimed: Claimed): RunHandle {
 
     every(deps.heartbeatMs, 'heartbeat', async () => {
       try {
-        if (await queue.heartbeat({ ...lease, leaseMs: deps.leaseMs })) lastOk = Date.now();
+        if (await queue.heartbeat({ ...lease, leaseMs: deps.leaseMs })) lastOk = performance.now();
         else lose();
       } catch (e) {
         log.error('heartbeat error', { runId, error: String(e) });
-        if (Date.now() - lastOk >= deps.leaseMs - deps.heartbeatMs) lose();
+        if (performance.now() - lastOk >= deps.leaseMs - deps.heartbeatMs) lose();
       }
     });
     every(deps.pollMs, 'cancel poll', async () => {
