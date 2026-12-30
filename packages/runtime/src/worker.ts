@@ -54,6 +54,7 @@ const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
 const raceAbort = <T>(p: Promise<T>, signal: AbortSignal): Promise<T | undefined> =>
   new Promise((resolve, reject) => {
     const onAbort = (): void => resolve(undefined);
+    if (signal.aborted) resolve(undefined); // a listener added after abort never fires
     signal.addEventListener('abort', onAbort, { once: true });
     p.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });

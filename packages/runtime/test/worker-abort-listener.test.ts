@@ -50,3 +50,12 @@ it('a hung claim plus abort resolves, and a late-landing job is released', async
   await new Promise((r) => setTimeout(r, 5));
   expect(released).toEqual(['late']);
 });
+
+it('a signal aborted inside a hung claim() still ends the worker', async () => {
+  const ctrl = new AbortController();
+  const queue = stub(() => {
+    ctrl.abort();
+    return new Promise(() => {});
+  });
+  await runWorkerWith(queue, { ...base, signal: ctrl.signal });
+});
