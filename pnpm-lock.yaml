@@ -215,6 +215,19 @@ importers:
 
   packages/graph: {}
 
+  packages/runtime:
+    dependencies:
+      '@loopwork/eventlog':
+        specifier: workspace:*
+        version: link:../eventlog
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+
   packages/windows: {}
 
 packages:
