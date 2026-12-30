@@ -13,7 +13,9 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b",
-    "test": "vitest run --root ../.. --project unit --passWithNoTests packages/engine/"
+    "bench:stream": "tsc -b && node --max-old-space-size=256 ../../scripts/bench-stream.mjs",
+    "test": "vitest run --root ../.. --project unit --passWithNoTests packages/engine/",
+    "test:pg": "vitest run --root ../.. --project pg --passWithNoTests packages/engine/"
   },
   "dependencies": {
     "@loopwork/eventlog": "workspace:*",

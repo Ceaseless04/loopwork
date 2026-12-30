@@ -137,7 +137,7 @@ export function frameFlow(frame: Frame, count = 1): Flow {
 }
 
 /** Creates the run (RunCreated is seq 1), so the first engine append expects seq 1. */
-export async function startRun(store: MemoryStore, runId: string, flowDef: Flow, input?: JsonValue): Promise<{ expectedSeq: number }> {
+export async function startRun(store: EventStore, runId: string, flowDef: Flow, input?: JsonValue): Promise<{ expectedSeq: number }> {
   await store.create(runId, { type: 'RunCreated', flow: flowDef, ...(input !== undefined && { input }), createdBy: 'cli' });
   return { expectedSeq: 1 };
 }

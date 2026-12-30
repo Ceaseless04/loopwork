@@ -14,7 +14,7 @@ export type ExecuteOptions = {
   signal: AbortSignal;
   workerId: string;
   expectedSeq: number;
-  // ponytail: unused until slice 6 (D9). Ceiling: a step that ignores its signal blocks the return; upgrade: race the pool with a cancelGraceMs timer.
+  /** After the run is decided, wait at most this long for steps to settle. Default 5000; 0 = do not wait; negative or non-finite = default. */
   cancelGraceMs?: number;
   channelCapacity?: number;
   maxInFlight?: number;
@@ -49,11 +49,16 @@ export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
   const ctrl = new AbortController();
   const channels = new Set<Channel<Item>>();
   let decided: RunOutcome | undefined;
+  const graceMs = opts.cancelGraceMs !== undefined && Number.isFinite(opts.cancelGraceMs) && opts.cancelGraceMs >= 0 ? opts.cancelGraceMs : 5000;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let release: () => void = () => undefined;
+  const graceExpired = new Promise<void>((resolve) => (release = resolve));
   /** First outcome wins; aborts workers and closes every channel so blocked ones wake. */
   const stop = (outcome: RunOutcome): void => {
     if (decided) return;
     decided = outcome;
     ctrl.abort();
+    graceTimer = setTimeout(release, graceMs);
     for (const c of channels) c.close(); // belt-and-braces: blocked sends/recvs are also woken by the abort signal
   };
   const rec = createRecorder({
@@ -70,17 +75,21 @@ export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
     if (!ctrl.signal.aborted) rec.push(e);
   };
   const finish = async (outcome: RunOutcome): Promise<RunOutcome> => {
-    const terminal = terminalEvent(outcome);
-    if (terminal && !rec.fenced) {
-      rec.push(terminal);
-      await rec.close();
+    try {
+      const terminal = terminalEvent(outcome);
+      if (terminal && !rec.fenced) {
+        rec.push(terminal);
+        await rec.close();
+      }
+      return rec.fenced ? { status: 'fenced' } : outcome;
+    } finally {
+      clearTimeout(graceTimer); // every return path goes through finish; onFenced/onError may arm the timer at any point before it
     }
-    return rec.fenced ? { status: 'fenced' } : outcome;
   };
 
   rec.push({ type: 'RunStarted', workerId: opts.workerId, attempt: state.attempt + 1 });
   await rec.flush();
-  if (rec.fenced) return { status: 'fenced' };
+  if (rec.fenced) return finish({ status: 'fenced' });
   const flow = state.flow;
   const problem = unrunnable(flow, state, registry);
   if (problem !== undefined || !flow) return finish({ status: 'failed', ...(problem ?? { reason: 'internal', message: 'run has no flow' }) });
@@ -104,14 +113,18 @@ export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
   if (opts.signal.aborted) onAbort();
   else opts.signal.addEventListener('abort', onAbort, { once: true });
   try {
-    await Promise.all(
-      work.map((p) =>
-        p.catch((e: unknown) =>
-          stop({ status: 'failed', reason: 'internal', message: e instanceof Error ? e.message : String(e) }),
+    await Promise.race([
+      Promise.all(
+        work.map((p) =>
+          p.catch((e: unknown) =>
+            stop({ status: 'failed', reason: 'internal', message: e instanceof Error ? e.message : String(e) }),
+          ),
         ),
       ),
-    );
+      graceExpired,
+    ]);
   } finally {
+    clearTimeout(graceTimer);
     opts.signal.removeEventListener('abort', onAbort);
   }
   return finish(decided ?? { status: 'succeeded' });

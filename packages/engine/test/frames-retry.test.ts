@@ -206,7 +206,8 @@ describe('frames: retry primitives', () => {
       const timeouts = vi.spyOn(globalThis, 'setTimeout');
       return {
         store: new MemoryStore(),
-        delays: () => timeouts.mock.calls.flatMap(([, ms]) => (typeof ms === 'number' && ms >= 1000 && ms < 3_600_000 ? [ms] : [])),
+        // 5000 = executeRun cancel grace, not a backoff delay
+        delays: () => timeouts.mock.calls.flatMap(([, ms]) => (typeof ms === 'number' && ms >= 1000 && ms < 3_600_000 && ms !== 5000 ? [ms] : [])),
       };
     }
 
