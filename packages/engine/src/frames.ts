@@ -21,18 +21,30 @@ export function backoffMs(policy: Backoff, attempt: number): number {
   return policy.kind === 'fixed' ? policy.baseMs : Math.min(policy.baseMs * 2 ** (attempt - 1), MAX_BACKOFF_MS);
 }
 
+const MAX_TIMER_MS = 2 ** 31 - 1; // setTimeout fires immediately above this
+
+/** Runs `fn` after `ms`, re-arming in MAX_TIMER_MS chunks; `set` receives each live timer so callers can cancel it. */
+function armLong(fn: () => void, ms: number, set: (t: ReturnType<typeof setTimeout>) => void): void {
+  set(setTimeout(() => (ms > MAX_TIMER_MS ? armLong(fn, ms - MAX_TIMER_MS, set) : fn()), Math.min(ms, MAX_TIMER_MS)));
+}
+
 /** Resolves after `ms`; rejects with `signal.reason` (clearing the timer) if `signal` aborts first. */
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>;
     const onAbort = () => {
       clearTimeout(timer);
       reject(signal.reason);
     };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
+    armLong(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      ms,
+      (t) => (timer = t),
+    );
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -75,11 +87,11 @@ export async function withInstance(
     h.emit({ type: 'FrameEntered', node: f.id, itemId: inst.itemId, frame: f.node.frame });
     const limit = f.node.budgets.maxDurationMs;
     // Log-then-stop in one tick: BudgetExceeded is emitted before fail() aborts the run (emit drops after the abort).
-    if (!exited) inst.timer = setTimeout(() => {
+    if (!exited) armLong(() => {
       if (h.signal.aborted) return;
       h.emit({ type: 'BudgetExceeded', node: f.id, itemId: inst.itemId, budget: 'time', limit, used: loggedElapsedMs + elapsed(t0) });
       h.fail('budget', `frame "${f.id}" exceeded its time budget (maxDurationMs=${limit})`, f.id);
-    }, Math.max(0, limit - loggedElapsedMs));
+    }, Math.max(0, limit - loggedElapsedMs), (t) => (inst.timer = t));
     await run(inst, t0);
   } finally {
     clearTimeout(inst.timer);
