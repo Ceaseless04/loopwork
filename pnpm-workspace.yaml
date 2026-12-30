@@ -4,7 +4,7 @@ packages:
   - "integrations/*"
   - "tests/*"
 overrides:
-  minimatch@10.2.6: 11.0.10
+  minimatch@10.2.6: 11.0.25
   cross-spawn@7.0.6: 7.1.1
   semver@7.8.5: 7.8.6
   vite@8.3.4: 8.3.7
@@ -17,3 +17,7 @@ blockExoticSubdeps: true
 minimumReleaseAge: 10080
 # Fail if a package's provenance/trust evidence is weaker than an earlier release.
 trustPolicy: no-downgrade
+# Security fix for GHSA-p9q2-3w37-w9wr (minimatch < 11.0.25); remove once these are past the age window.
+minimumReleaseAgeExclude:
+  - minimatch@11.0.25
+  - "@isaacs/nonrecursive-glob-match@1.1.13"
