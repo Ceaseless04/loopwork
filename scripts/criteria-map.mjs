@@ -31,6 +31,13 @@ export const EXPECTED_IDS = [
   'EC-10',
   'EC-11',
   'EC-13',
+  'DR-1',
+  'DR-2',
+  'DR-5',
+  'DR-6',
+  'DR-7',
+  'DR-8',
+  'DR-11',
 ];
 
 const counts = (file) => /(\.test\.ts|(^|[\\/])store-contract\.ts)$/.test(file) && !/criteria-map\.test\.ts$/.test(file);

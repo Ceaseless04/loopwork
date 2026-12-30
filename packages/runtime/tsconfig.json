@@ -7,5 +7,5 @@
     "types": ["node"]
   },
   "include": ["src"],
-  "references": [{ "path": "../eventlog" }]
+  "references": [{ "path": "../engine" }, { "path": "../eventlog" }]
 }

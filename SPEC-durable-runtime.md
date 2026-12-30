@@ -26,6 +26,9 @@ packages/runtime/
   migrations/002_queue.sql      jobs, workers tables (continues numbering from eventlog's 001)
   src/queue.ts                  enqueue, claim, heartbeat, release, complete, requestCancel
   src/worker.ts                 runWorker(opts): claim loop + executeRun per claimed run
+  src/run-claimed.ts            per-claimed-run handling: heartbeat, cancel poll, crash-loop, outcome mapping
+  src/gate.ts                   store wrapper that fences writes after lease loss or graceful stop
+  src/worker-queue.ts           queue port the worker uses (Postgres adapter; in-memory double in tests)
   src/spawn.ts                  ensureWorker(opts): start a detached `loopwork worker` if none is alive
   src/liveness.ts               workerAlive(), stalledRuns()
   test/
@@ -64,7 +67,9 @@ runWorker(opts: {
   maxConcurrentRuns?: number; // default 4
   idleExitMs?: number;        // exit when no work for this long; default: never (0)
   signal: AbortSignal;        // graceful stop
-}): Promise<void>
+  cancelGraceMs?: number;     // passed to executeRun; default: the engine's (5000)
+  log?: WorkerLogger;         // injected logger {warn, error}; default: JSON lines to stderr
+}): Promise<void>   // rejects with WorkerOptionsError (code 'E_WORKER_OPTIONS') on invalid options
 ensureWorker(opts: { pool: Pool; cmd: string[]; env?: NodeJS.ProcessEnv }): Promise<{ started: boolean; workerId?: string }>
 workerAlive(pool: Pool, withinMs?: number /* default 3 * heartbeat */): Promise<boolean>
 stalledRuns(pool: Pool): Promise<string[]>   // jobs in 'leased' with expired lease: log says running, nobody is

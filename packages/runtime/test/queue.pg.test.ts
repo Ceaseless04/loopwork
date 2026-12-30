@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { PgStore } from '@loopwork/eventlog';
 import type { Pool } from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { claim, complete, enqueue, heartbeat, release, requestCancel } from '../src/queue.js';
+import { claim, complete, enqueue, heartbeat, isCancelRequested, release, requestCancel } from '../src/queue.js';
 import { openRuntimeDb } from './pg-runtime-helper.js';
 
 type Db = Awaited<ReturnType<typeof openRuntimeDb>>;
@@ -153,6 +153,27 @@ describe('queue primitives (Postgres)', () => {
       expect(await complete(pool, { runId: id, workerId: 'new' })).toBe(true);
       expect(await job(id)).toMatchObject({ state: 'done', lease_owner: null, lease_expires_at: null });
       expect(await claim(pool, { workerId: 'w9', leaseMs: 1000 })).toBeUndefined();
+    });
+  });
+
+  describe('isCancelRequested', () => {
+    it('is false on a fresh job, true after requestCancel, false for an unknown run', async () => {
+      const id = await newRun();
+      await enqueue(pool, id);
+      expect(await isCancelRequested(pool, id)).toBe(false);
+      await requestCancel(pool, id);
+      expect(await isCancelRequested(pool, id)).toBe(true);
+      expect(await isCancelRequested(pool, randomUUID())).toBe(false);
+    });
+
+    it('is false again after enqueue requeues a done job', async () => {
+      const id = await newRun();
+      await enqueue(pool, id);
+      await claim(pool, { workerId: 'w1', leaseMs: 60_000 });
+      await requestCancel(pool, id);
+      await complete(pool, { runId: id, workerId: 'w1' });
+      await enqueue(pool, id);
+      expect(await isCancelRequested(pool, id)).toBe(false);
     });
   });
 

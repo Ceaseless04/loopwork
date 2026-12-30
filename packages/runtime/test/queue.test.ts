@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
-import { claim, complete, enqueue, heartbeat, release, requestCancel } from '../src/queue.js';
+import { claim, complete, enqueue, heartbeat, isCancelRequested, release, requestCancel } from '../src/queue.js';
 
 type Call = { text: string; params: unknown[] };
 
@@ -82,6 +82,27 @@ describe('queue (stub pool, no database)', () => {
     expect(yes.calls[0]?.text).toMatch(/lease_owner\s*=\s*\$2 and state\s*=\s*'leased'/);
     expect(yes.calls[0]?.params).toEqual([RUN, 'w1']);
     await expect(complete(stub({ rowCount: 0 }).pool, { runId: RUN, workerId: 'w1' })).resolves.toBe(false);
+  });
+
+  it('isCancelRequested issues one select with [runId] and returns the row boolean', async () => {
+    const { calls, pool } = stub({ rows: [{ cancel_requested: true }] });
+    await expect(isCancelRequested(pool, RUN)).resolves.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.text).toMatch(/select cancel_requested from jobs where run_id\s*=\s*\$1/i);
+    expect(calls[0]?.params).toEqual([RUN]);
+    const no = stub({ rows: [{ cancel_requested: false }] });
+    await expect(isCancelRequested(no.pool, RUN)).resolves.toBe(false);
+  });
+
+  it('isCancelRequested is false when no row exists', async () => {
+    const { pool } = stub({ rows: [] });
+    await expect(isCancelRequested(pool, RUN)).resolves.toBe(false);
+  });
+
+  it('isCancelRequested propagates a rejection', async () => {
+    const boom = new Error('boom');
+    const pool = { query: async () => { throw boom; } } as unknown as Pool;
+    await expect(isCancelRequested(pool, RUN)).rejects.toBe(boom);
   });
 
   it('a rejected query propagates unchanged', async () => {

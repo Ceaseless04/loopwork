@@ -59,3 +59,8 @@ export async function complete(pool: Pool, o: Lease): Promise<boolean> {
   );
   return res.rowCount === 1;
 }
+
+export async function isCancelRequested(pool: Pool, runId: string): Promise<boolean> {
+  const res = await pool.query<{ cancel_requested: boolean }>(`select cancel_requested from jobs where run_id = $1`, [runId]);
+  return res.rows[0]?.cancel_requested ?? false;
+}
