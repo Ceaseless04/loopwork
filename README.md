@@ -11,7 +11,7 @@ terminal window and a GUI window), or from Claude Desktop (MCP).
 See [docs/PLAN.md](docs/PLAN.md), [CAPABILITY-MAP.md](CAPABILITY-MAP.md) and [docs/adr/](docs/adr/).
 
 `packages/engine` (`@loopwork/engine`) is the in-process executor over `@loopwork/graph` and `@loopwork/eventlog`: plain
-source→map→sink flows with backpressure, concurrency limits and fencing, plus `foreach`, `retry` (backoff, `emit-error`) and `while`/`until` frames (a registered predicate, optional `conditionParams`) with per-frame iteration and time budgets. A crashed run resumes from its event log: committed steps are not re-run, in-flight frames and retry crash windows are replayed, and a changed source is rejected. Postgres and cancel grace land in a later slice.
+source→map→sink flows with backpressure, concurrency limits and fencing, plus `foreach`, `retry` (backoff, `emit-error`) and `while`/`until` frames (a registered predicate, optional `conditionParams`) with per-frame iteration and time budgets. A crashed run resumes from its event log: committed steps are not re-run, in-flight frames and retry crash windows are replayed, and a changed source is rejected. Cancellation waits `cancelGraceMs` (default 5000 ms) for in-flight steps to settle before the run is marked cancelled, and the `pgIdempotent` sink writes to Postgres when a pool is passed to `createBuiltins`.
 
 ## Local checks
 

@@ -44,7 +44,7 @@ function sqlIdent(table: string): string {
   return parts.map((p) => `"${p}"`).join('.');
 }
 
-/** In-memory built-ins; `writeLine` (default no-op) is the only output path of `logLine`, never stdout. `pool` enables `pgIdempotent`. */
+/** In-memory built-ins; `writeLine` (default no-op) is the only output path of `logLine`, never stdout. `pool` enables `pgIdempotent`; its table needs a unique constraint on `idempotency_key`. */
 export function createBuiltins(opts: { writeLine?: (line: string) => void; pool?: SqlPool } = {}): NodeRegistry {
   const writeLine = opts.writeLine ?? (() => {});
   const r = createRegistry();
