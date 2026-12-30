@@ -135,6 +135,8 @@ Depends on: T3. Advances: Spec "Testing Strategy", EC-10 on Postgres (smoke only
 
 ## T5: bench:stream
 
+Note (repair): ESLint forbids process.stdout under packages/**, so the bench lives at scripts/bench-stream.mjs (imports sibling dist by relative path); the engine script and test point there. Paths below naming packages/engine/bench/ are superseded.
+
 Depends on: (none). Advances: Spec "Commands".
 
 **Files**
