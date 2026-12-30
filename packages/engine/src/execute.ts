@@ -75,17 +75,21 @@ export async function executeRun(opts: ExecuteOptions): Promise<RunOutcome> {
     if (!ctrl.signal.aborted) rec.push(e);
   };
   const finish = async (outcome: RunOutcome): Promise<RunOutcome> => {
-    const terminal = terminalEvent(outcome);
-    if (terminal && !rec.fenced) {
-      rec.push(terminal);
-      await rec.close();
+    try {
+      const terminal = terminalEvent(outcome);
+      if (terminal && !rec.fenced) {
+        rec.push(terminal);
+        await rec.close();
+      }
+      return rec.fenced ? { status: 'fenced' } : outcome;
+    } finally {
+      clearTimeout(graceTimer); // every return path goes through finish; onFenced/onError may arm the timer at any point before it
     }
-    return rec.fenced ? { status: 'fenced' } : outcome;
   };
 
   rec.push({ type: 'RunStarted', workerId: opts.workerId, attempt: state.attempt + 1 });
   await rec.flush();
-  if (rec.fenced) return { status: 'fenced' };
+  if (rec.fenced) return finish({ status: 'fenced' });
   const flow = state.flow;
   const problem = unrunnable(flow, state, registry);
   if (problem !== undefined || !flow) return finish({ status: 'failed', ...(problem ?? { reason: 'internal', message: 'run has no flow' }) });

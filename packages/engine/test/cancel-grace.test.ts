@@ -138,4 +138,40 @@ describe("cancel grace", () => {
     expect(run.outcome()).toEqual({ status: "cancelled" });
     expect(run.started.count).toBe(0);
   });
+
+  it("a run fenced at the first flush returns fenced and leaves no grace timer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, "r", stuckFlow());
+    await store.append("r", [{ type: "SideEffect", node: "o", itemId: "o.out#0", key: "k", value: 1 }], { expectedSeq });
+    const out = await executeRun({ runId: "r", store, registry: createBuiltins(), signal: new AbortController().signal, workerId: "w1", expectedSeq, flush: { maxEvents: 1, maxMs: 1 } });
+    expect(out).toEqual({ status: "fenced" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a run fenced mid-run while a step ignores its signal returns fenced after the grace", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const store = new MemoryStore();
+    const { expectedSeq } = await startRun(store, "r", pipelineFlow({ mapFn: "mixed", count: 2, mapConcurrency: 2 }));
+    let calls = 0;
+    let first: (() => void) | undefined;
+    const registry = createBuiltins();
+    registry.map("mixed", (item) => {
+      if (calls++ > 0) return new Promise(() => undefined); // ignores its signal, never settles
+      return new Promise((resolve) => (first = () => resolve(item)));
+    });
+    let settled: RunOutcome | undefined;
+    void executeRun({ runId: "r", store, registry, signal: new AbortController().signal, workerId: "w1", expectedSeq, flush: { maxEvents: 1, maxMs: 1 } }).then((o) => (settled = o));
+    await until(() => calls === 2 && first !== undefined);
+    const row = await store.getRun("r");
+    await store.append("r", [{ type: "SideEffect", node: "o", itemId: "o.out#0", key: "k", value: 1 }], { expectedSeq: row?.lastSeq ?? 0 });
+    first?.();
+    await vi.advanceTimersByTimeAsync(4999);
+    await tick();
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await until(() => settled !== undefined);
+    expect(settled).toEqual({ status: "fenced" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
