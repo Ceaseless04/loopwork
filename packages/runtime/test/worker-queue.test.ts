@@ -38,6 +38,8 @@ describe('pgQueue (stub pool, no database)', () => {
     expect(yes.calls[0]?.params).toEqual([RUN, 'w1', 500]);
     expect(yes.calls[1]?.params).toEqual([RUN, 'w1']);
     expect(yes.calls[2]?.params).toEqual([RUN, 'w1']);
+    expect(yes.calls[1]?.text).toMatch(/state = 'queued'/);
+    expect(yes.calls[2]?.text).toMatch(/state = 'done'/);
     const no = stub({ rowCount: 0 });
     await expect(pgQueue(no.pool).heartbeat({ runId: RUN, workerId: 'w1', leaseMs: 500 })).resolves.toBe(false);
   });

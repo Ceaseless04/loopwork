@@ -18,8 +18,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const untilAborted = (signal: AbortSignal): Promise<void> =>
   signal.aborted ? Promise.resolve() : new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
 const until = async (cond: () => boolean | Promise<boolean>, ms = 5000): Promise<void> => {
-  const end = Date.now() + ms;
-  while (!(await cond()) && Date.now() < end) await sleep(5);
+  const end = performance.now() + ms;
+  while (!(await cond()) && performance.now() < end) await sleep(5);
   expect(await cond()).toBe(true);
 };
 const types = (events: LoopworkEvent[]) => events.map((e) => e.type);
@@ -106,7 +106,7 @@ function slowRegistry(gate: (signal: AbortSignal) => Promise<void>, stallItem = 
     if (item === stallItem) {
       seen.started = true;
       await gate(ctx.signal);
-      if (ctx.signal.aborted && seen.abortedAt === 0) seen.abortedAt = Date.now();
+      if (ctx.signal.aborted && seen.abortedAt === 0) seen.abortedAt = performance.now();
     }
     return item;
   });
@@ -253,10 +253,10 @@ export function runClaimedScenarios(makeEnv: () => Promise<Env>): void {
     const { deps } = mkDeps(env, registry);
     const h = runClaimed(deps, await claimOnce(env));
     await until(() => seen.started);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await env.requestCancel(R);
     await until(async () => types(await eventsOf(env.store, R)).includes('RunCancelled'));
-    expect(Date.now() - t0).toBeLessThanOrEqual(2 * POLL + SLACK_MS);
+    expect(performance.now() - t0).toBeLessThanOrEqual(2 * POLL + SLACK_MS);
     await h.done;
     expect(await env.job(R)).toMatchObject({ state: 'done', leaseOwner: null });
   });
@@ -300,7 +300,7 @@ export function runClaimedScenarios(makeEnv: () => Promise<Env>): void {
     const { deps } = mkDeps(env, registry);
     const h = runClaimed(deps, await claimOnce(env));
     await until(() => seen.started);
-    const t0 = Date.now();
+    const t0 = performance.now();
     await env.steal(R, 'other');
     await until(() => seen.abortedAt > 0);
     expect(seen.abortedAt - t0).toBeLessThanOrEqual(BEAT + SLACK_MS);
@@ -321,7 +321,7 @@ export function runClaimedScenarios(makeEnv: () => Promise<Env>): void {
       heartbeat: async (o) => {
         if (first) {
           first = false;
-          lastOk = Date.now();
+          lastOk = performance.now();
           return env.queue.heartbeat(o);
         }
         throw new Error('db down');
