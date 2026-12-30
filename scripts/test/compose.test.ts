@@ -201,6 +201,6 @@ describe('SC-6 compose file', () => {
 
   it('SC-6: test:pg script runs the pg project', () => {
     const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
-    expect(pkg.scripts?.['test:pg']).toBe('vitest run --project pg --passWithNoTests');
+    expect(pkg.scripts?.['test:pg']).toBe('vitest run --project pg');
   });
 });

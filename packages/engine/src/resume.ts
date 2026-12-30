@@ -40,7 +40,8 @@ function canonical(v: JsonValue): string {
 
 /** Feeds `h` the canonical JSON of `v` (object keys sorted recursively, arrays in order) plus a newline separator. */
 export function canonicalHash(h: Hash, v: JsonValue): void {
-  h.update(`${canonical(v)}\n`);
+  const j = JSON.stringify(v); // hash what the log round-trips (drops undefined, Dates -> strings)
+  h.update(`${j === undefined ? 'null' : canonical(JSON.parse(j))}\n`);
 }
 
 /** One pass over the log: the folded state plus the indexes resume needs. */

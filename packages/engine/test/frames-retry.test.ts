@@ -45,6 +45,21 @@ describe('frames: retry primitives', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('sleep: a delay above 2^31-1 ms does not resolve at once and still waits the full time', async () => {
+    vi.useFakeTimers();
+    const ac = new AbortController();
+    let done = false;
+    const p = sleep(2 ** 31 + 1000, ac.signal).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(2 ** 31 - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    await p;
+    expect(done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('EC-8: retry succeeds on attempt k after k-1 failures with the specified backoff delays and re-runs only the failed step', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const timeouts = vi.spyOn(globalThis, 'setTimeout');

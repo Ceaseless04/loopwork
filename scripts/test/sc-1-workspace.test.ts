@@ -59,7 +59,7 @@ describe('SC-1 workspace', () => {
     for (const name of ['build', 'typecheck', 'lint', 'test']) expect(rootScripts[name], `root ${name}`).toBeTruthy();
     // T05 wraps the root `test` in scripts/test.mjs (`node scripts/test.mjs --project unit`), so only pin the project.
     expect(rootScripts['test']).toMatch(/--project unit(\s|$)/);
-    expect(rootScripts['test:pg']).toBe('vitest run --project pg --passWithNoTests');
+    expect(rootScripts['test:pg']).toBe('vitest run --project pg');
     expect(rootScripts['test:e2e']).toBe('vitest run --project e2e --passWithNoTests');
 
     // `lint` is a single repo-wide `eslint .` at the root, so packages only carry build/typecheck/test.
