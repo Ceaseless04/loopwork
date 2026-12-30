@@ -6,6 +6,7 @@ import { WorkerOptionsError, runWorkerWith } from '../src/worker.js';
 import type { RunWorkerOptions } from '../src/worker.js';
 import type { WorkerQueue } from '../src/worker-queue.js';
 import type { Env } from './worker-env.js';
+import { rid } from './ids.js';
 
 // Generous on purpose: WSL wall clock jumps and CI is slow. Durations are measured with performance.now (monotonic).
 const SLACK_MS = 500;
@@ -71,19 +72,19 @@ const withEnv = (makeEnv: () => Promise<Env>, fn: (env: Env) => Promise<void>) =
 const slowRun = (env: Env, runId: string, count = 1) => startRun(env.store, runId, pipelineFlow({ count, mapFn: 'slow' }));
 
 export async function dr1(env: Env): Promise<void> {
-  await startRun(env.store, 'r1', pipelineFlow({ count: 3 }));
-  await env.enqueue('r1');
+  await startRun(env.store, rid('r1'), pipelineFlow({ count: 3 }));
+  await env.enqueue(rid('r1'));
   const { registry } = registryWith();
   await startWorker(env, registry, { workerId: 'worker-dr1', idleExitMs: 200 }).done;
-  const events = await eventsOf(env.store, 'r1');
+  const events = await eventsOf(env.store, rid('r1'));
   expect(types(events).filter((t) => t === 'RunSucceeded')).toHaveLength(1);
   expect(types(events).at(-1)).toBe('RunSucceeded');
   expect(events.find((e) => e.type === 'RunStarted')).toMatchObject({ workerId: 'worker-dr1' });
-  expect(await env.job('r1')).toMatchObject({ state: 'done', leaseOwner: null });
+  expect(await env.job(rid('r1'))).toMatchObject({ state: 'done', leaseOwner: null });
 }
 
 export async function dr2(env: Env): Promise<void> {
-  const ids = ['r0', 'r1', 'r2', 'r3', 'r4', 'r5'];
+  const ids = [rid('r0'), rid('r1'), rid('r2'), rid('r3'), rid('r4'), rid('r5')];
   const running: Record<string, number> = {};
   const maxSeen: Record<string, number> = {};
   const owners: Record<string, Set<string | null>> = {};
@@ -123,104 +124,104 @@ export async function dr5(env: Env): Promise<void> {
   let abortedAt = 0;
   let entered = false;
   const { registry } = registryWith({
-    r1: async (_i, ctx) => {
+    [rid('r1')]: async (_i, ctx) => {
       entered = true;
       await untilAborted(ctx.signal);
       abortedAt = performance.now();
     },
   });
-  await slowRun(env, 'r1');
-  await slowRun(env, 'r2');
-  await env.enqueue('r1');
+  await slowRun(env, rid('r1'));
+  await slowRun(env, rid('r2'));
+  await env.enqueue(rid('r1'));
   const w = startWorker(env, registry);
-  await until(async () => (await env.job('r1'))?.leaseOwner === 'w1');
+  await until(async () => (await env.job(rid('r1')))?.leaseOwner === 'w1');
   await until(() => entered); // executor is parked inside the step, so its early appends are done whatever the load
   const stolenAt = performance.now();
-  await env.steal('r1', 'intruder');
+  await env.steal(rid('r1'), 'intruder');
   await until(() => abortedAt > 0);
   expect(abortedAt - stolenAt).toBeLessThanOrEqual(BEAT + SLACK_MS);
   // Appends between the steal and the next heartbeat are legal (the job lease is not the log lock); once the loss is detected none may land.
   await sleep(BEAT); // let an append already past the gate settle
-  const countAtLoss = (await eventsOf(env.store, 'r1')).length;
+  const countAtLoss = (await eventsOf(env.store, rid('r1'))).length;
   await sleep(2 * BEAT);
-  const events = await eventsOf(env.store, 'r1');
+  const events = await eventsOf(env.store, rid('r1'));
   expect(types(events)).not.toContain('RunCancelled');
   expect(events.length).toBe(countAtLoss);
-  expect(await env.job('r1')).toMatchObject({ leaseOwner: 'intruder' });
-  await env.enqueue('r2');
-  await until(async () => (await lastType(env, 'r2')) === 'RunSucceeded');
+  expect(await env.job(rid('r1'))).toMatchObject({ leaseOwner: 'intruder' });
+  await env.enqueue(rid('r2'));
+  await until(async () => (await lastType(env, rid('r2'))) === 'RunSucceeded');
   w.ac.abort();
   await w.done;
 }
 
 export async function dr6Running(env: Env): Promise<void> {
-  const { registry } = registryWith({ r1: (_i, ctx) => untilAborted(ctx.signal) });
-  await slowRun(env, 'r1');
-  await env.enqueue('r1');
+  const { registry } = registryWith({ [rid('r1')]: (_i, ctx) => untilAborted(ctx.signal) });
+  await slowRun(env, rid('r1'));
+  await env.enqueue(rid('r1'));
   const w = startWorker(env, registry);
-  await until(async () => (await env.job('r1'))?.leaseOwner === 'w1');
+  await until(async () => (await env.job(rid('r1')))?.leaseOwner === 'w1');
   await sleep(100);
   const t0 = performance.now();
-  await env.requestCancel('r1');
-  await until(async () => (await lastType(env, 'r1')) === 'RunCancelled');
+  await env.requestCancel(rid('r1'));
+  await until(async () => (await lastType(env, rid('r1'))) === 'RunCancelled');
   expect(performance.now() - t0).toBeLessThanOrEqual(2 * POLL + GRACE + SLACK_MS);
-  await until(async () => (await env.job('r1'))?.state === 'done');
+  await until(async () => (await env.job(rid('r1')))?.state === 'done');
   w.ac.abort();
   await w.done;
 }
 
 export async function dr6Queued(env: Env): Promise<void> {
   const { registry, calls } = registryWith();
-  await slowRun(env, 'r1');
-  await env.enqueue('r1');
-  await env.requestCancel('r1');
+  await slowRun(env, rid('r1'));
+  await env.enqueue(rid('r1'));
+  await env.requestCancel(rid('r1'));
   await startWorker(env, registry, { idleExitMs: 200 }).done;
-  expect(types(await eventsOf(env.store, 'r1'))).toEqual(['RunCreated', 'RunCancelled']);
-  expect(calls.r1).toBeUndefined();
-  expect(await env.job('r1')).toMatchObject({ state: 'done' });
+  expect(types(await eventsOf(env.store, rid('r1')))).toEqual(['RunCreated', 'RunCancelled']);
+  expect(calls[rid('r1')]).toBeUndefined();
+  expect(await env.job(rid('r1'))).toMatchObject({ state: 'done' });
 }
 
 export async function dr7(env: Env): Promise<void> {
   const { registry, calls } = registryWith();
-  await slowRun(env, 'poison');
-  await env.enqueue('poison');
+  await slowRun(env, rid('poison'));
+  await env.enqueue(rid('poison'));
   for (let i = 0; i < 3; i++) {
     expect(await env.queue.claim({ workerId: `dead${i}`, leaseMs: 150 })).toBeDefined();
     await sleep(300);
   }
-  await slowRun(env, 'healthy');
-  await env.enqueue('healthy');
+  await slowRun(env, rid('healthy'));
+  await env.enqueue(rid('healthy'));
   const w = startWorker(env, registry, { maxTakeovers: 2 });
-  await until(async () => (await lastType(env, 'healthy')) === 'RunSucceeded');
-  const poisoned = await eventsOf(env.store, 'poison');
+  await until(async () => (await lastType(env, rid('healthy'))) === 'RunSucceeded');
+  const poisoned = await eventsOf(env.store, rid('poison'));
   expect(poisoned.at(-1)).toMatchObject({ type: 'RunFailed', reason: 'crash-loop' });
-  expect(calls.poison).toBeUndefined();
-  await slowRun(env, 'late');
-  await env.enqueue('late');
-  await until(async () => (await lastType(env, 'late')) === 'RunSucceeded');
-  expect(await env.job('poison')).toMatchObject({ state: 'done' });
+  expect(calls[rid('poison')]).toBeUndefined();
+  await slowRun(env, rid('late'));
+  await env.enqueue(rid('late'));
+  await until(async () => (await lastType(env, rid('late'))) === 'RunSucceeded');
+  expect(await env.job(rid('poison'))).toMatchObject({ state: 'done' });
   w.ac.abort();
   await w.done;
 }
 
 export async function dr8(env: Env): Promise<void> {
   const COUNT = 6;
-  const { registry } = registryWith({ r1: () => sleep(80) });
-  await slowRun(env, 'r1', COUNT);
-  await env.enqueue('r1');
+  const { registry } = registryWith({ [rid('r1')]: () => sleep(80) });
+  await slowRun(env, rid('r1'), COUNT);
+  await env.enqueue(rid('r1'));
   const a = startWorker(env, registry, { workerId: 'wa', leaseMs: 60_000, heartbeatMs: 20_000 });
-  await until(async () => ((await env.job('r1'))?.leaseOwner ?? null) === 'wa');
-  await until(async () => (stepCounts(await eventsOf(env.store, 'r1')).m ?? 0) >= 1);
+  await until(async () => ((await env.job(rid('r1')))?.leaseOwner ?? null) === 'wa');
+  await until(async () => (stepCounts(await eventsOf(env.store, rid('r1'))).m ?? 0) >= 1);
   a.ac.abort();
   await a.done;
-  const mid = await eventsOf(env.store, 'r1');
+  const mid = await eventsOf(env.store, rid('r1'));
   expect(mid.some((e) => e.type === 'StepSucceeded')).toBe(true);
   expect(types(mid).filter((t) => ['RunSucceeded', 'RunFailed', 'RunCancelled'].includes(t))).toEqual([]);
-  expect(await env.job('r1')).toMatchObject({ state: 'queued', leaseOwner: null, attempts: 0 });
+  expect(await env.job(rid('r1'))).toMatchObject({ state: 'queued', leaseOwner: null, attempts: 0 });
   const t0 = performance.now();
   await startWorker(env, registry, { workerId: 'wb', leaseMs: 60_000, heartbeatMs: 20_000, idleExitMs: 200 }).done;
   expect(performance.now() - t0).toBeLessThan(3000);
-  const events = await eventsOf(env.store, 'r1');
+  const events = await eventsOf(env.store, rid('r1'));
   expect(stepCounts(events).m).toBe(COUNT);
   expect(events.flatMap((e) => (e.type === 'RunStarted' ? [e.attempt] : []))).toEqual([1, 2]);
   expect(types(events).at(-1)).toBe('RunSucceeded');
@@ -235,13 +236,13 @@ export async function dr11(env: Env): Promise<void> {
   expect(idle).toBeGreaterThanOrEqual(IDLE - 20);
   expect(idle).toBeLessThanOrEqual(IDLE + SLACK_MS);
 
-  const busy = registryWith({ r1: () => sleep(700) });
-  await slowRun(env, 'r1');
-  await env.enqueue('r1');
+  const busy = registryWith({ [rid('r1')]: () => sleep(700) });
+  await slowRun(env, rid('r1'));
+  await env.enqueue(rid('r1'));
   const t1 = performance.now();
   await startWorker(env, busy.registry, { idleExitMs: 200 }).done;
   expect(performance.now() - t1).toBeGreaterThanOrEqual(700 - 20);
-  expect(await lastType(env, 'r1')).toBe('RunSucceeded');
+  expect(await lastType(env, rid('r1'))).toBe('RunSucceeded');
 }
 
 /** Non-id sub-behaviours, registered on the env the factory builds. */
@@ -257,7 +258,7 @@ export function workerScenarios(makeEnv: () => Promise<Env>): void {
       await sleep(150);
       active--;
     };
-    const ids = ['a', 'b', 'c', 'd'];
+    const ids = ['a', 'b', 'c', 'd'].map(rid);
     const { registry } = registryWith(Object.fromEntries(ids.map((id) => [id, handler])));
     for (const id of ids) {
       await slowRun(env, id);
@@ -279,12 +280,12 @@ export function workerScenarios(makeEnv: () => Promise<Env>): void {
       cancelRequested: (id) => env.queue.cancelRequested(id),
       touchWorker: (o) => env.queue.touchWorker(o),
     };
-    await slowRun(env, 'r1');
-    await env.enqueue('r1');
+    await slowRun(env, rid('r1'));
+    await env.enqueue(rid('r1'));
     const w = startWorker(env, registryWith().registry, { queue, idleExitMs: 300 });
     await w.done;
     expect(w.logs.length).toBeGreaterThanOrEqual(2);
-    expect(await lastType(env, 'r1')).toBe('RunSucceeded');
+    expect(await lastType(env, rid('r1'))).toBe('RunSucceeded');
   });
 
   scenario('touchWorker on start and about every heartbeatMs', async (env) => {
@@ -329,27 +330,27 @@ export function workerScenarios(makeEnv: () => Promise<Env>): void {
   scenario('a signal already aborted at start resolves without claiming', async (env) => {
     let claims = 0;
     const queue: WorkerQueue = { ...env.queue, claim: (o) => (claims++, env.queue.claim(o)) };
-    await slowRun(env, 'r1');
-    await env.enqueue('r1');
+    await slowRun(env, rid('r1'));
+    await env.enqueue(rid('r1'));
     const ac = new AbortController();
     ac.abort();
     await runWorkerWith(queue, { store: env.store, registry: createBuiltins(), signal: ac.signal });
     expect(claims).toBe(0);
-    expect(await env.job('r1')).toMatchObject({ state: 'queued' });
+    expect(await env.job(rid('r1'))).toMatchObject({ state: 'queued' });
   });
 
   scenario('stop with two runs in flight releases both', async (env) => {
     const stall: Handler = (_i, ctx) => untilAborted(ctx.signal);
-    const { registry, calls } = registryWith({ a: stall, b: stall });
-    for (const id of ['a', 'b']) {
+    const { registry, calls } = registryWith({ [rid('a')]: stall, [rid('b')]: stall });
+    for (const id of [rid('a'), rid('b')]) {
       await slowRun(env, id);
       await env.enqueue(id);
     }
     const w = startWorker(env, registry, { leaseMs: 60_000, heartbeatMs: 20_000 });
-    await until(() => (calls.a ?? 0) > 0 && (calls.b ?? 0) > 0);
+    await until(() => (calls[rid('a')] ?? 0) > 0 && (calls[rid('b')] ?? 0) > 0);
     w.ac.abort();
     await w.done;
-    for (const id of ['a', 'b']) {
+    for (const id of [rid('a'), rid('b')]) {
       expect(await env.job(id)).toMatchObject({ state: 'queued', leaseOwner: null, attempts: 0 });
       expect(types(await eventsOf(env.store, id))).not.toContain('RunCancelled');
     }

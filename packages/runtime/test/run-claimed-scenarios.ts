@@ -5,6 +5,7 @@ import { eventsOf, pipelineFlow, startRun, stepCounts } from '../../engine/test/
 import { runClaimed, type RunDeps } from '../src/run-claimed.js';
 import type { WorkerQueue } from '../src/worker-queue.js';
 import type { Env } from './worker-env.js';
+import { rid } from './ids.js';
 
 const SLACK_MS = 250;
 const LEASE = 300;
@@ -12,7 +13,7 @@ const BEAT = 100;
 const POLL = 50;
 const TERMINAL = ['RunSucceeded', 'RunFailed', 'RunCancelled'];
 const TEST_TIMEOUT = 20_000;
-const R = 'r';
+const R = rid('r');
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const untilAborted = (signal: AbortSignal): Promise<void> =>
