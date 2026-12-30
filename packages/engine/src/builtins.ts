@@ -31,8 +31,21 @@ function atPath(state: JsonValue, path: string): JsonValue | undefined {
   return cur;
 }
 
-/** In-memory built-ins; `writeLine` (default no-op) is the only output path of `logLine`, never stdout. */
-export function createBuiltins(opts: { writeLine?: (line: string) => void } = {}): NodeRegistry {
+export type SqlPool = { query(text: string, values?: unknown[]): Promise<unknown> };
+
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+
+/** Validates `table` (`name` or `schema.name`, each part a plain <=63-char identifier) and returns it quoted per part. */
+function sqlIdent(table: string): string {
+  const parts = table.split('.');
+  if (parts.length > 2 || !parts.every((p) => IDENT.test(p))) {
+    throw new TypeError('param "table" is not a valid table name');
+  }
+  return parts.map((p) => `"${p}"`).join('.');
+}
+
+/** In-memory built-ins; `writeLine` (default no-op) is the only output path of `logLine`, never stdout. `pool` enables `pgIdempotent`. */
+export function createBuiltins(opts: { writeLine?: (line: string) => void; pool?: SqlPool } = {}): NodeRegistry {
   const writeLine = opts.writeLine ?? (() => {});
   const r = createRegistry();
 
@@ -89,6 +102,12 @@ export function createBuiltins(opts: { writeLine?: (line: string) => void } = {}
 
   r.sink('discard', async () => {});
   r.sink('logLine', async (item) => writeLine(JSON.stringify(item)));
+  const { pool } = opts;
+  if (pool)
+    r.sink('pgIdempotent', async (_item, ctx, params) => {
+      const q = sqlIdent(param(params, 'table', 'string'));
+      await pool.query(`insert into ${q} (idempotency_key) values ($1) on conflict do nothing`, [ctx.idempotencyKey]);
+    });
 
   r.predicate('lessThan', async (state, _ctx, params) => {
     const v = atPath(state, param(params, 'path', 'string'));

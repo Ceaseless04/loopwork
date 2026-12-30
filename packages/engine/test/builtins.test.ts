@@ -186,3 +186,64 @@ describe('builtins: predicates', () => {
     await expect(lessThan({ x: 'a' }, pctx, { path: 'x', value: 'bad' })).rejects.toThrow(TypeError);
   });
 });
+
+describe('builtins: pgIdempotent sink', () => {
+  const fakePool = () => ({ query: vi.fn(async () => ({})) });
+  const sink = (pool: ReturnType<typeof fakePool>) => need(createBuiltins({ pool }).get('sink', 'pgIdempotent'));
+
+  it('builtins: pgIdempotent is registered only when a pool is given', () => {
+    expect(createBuiltins({ pool: fakePool() }).has('sink', 'pgIdempotent')).toBe(true);
+    expect(createBuiltins().has('sink', 'pgIdempotent')).toBe(false);
+  });
+
+  it('builtins: pgIdempotent issues one bound insert ... on conflict do nothing, repeated for the same key', async () => {
+    const pool = fakePool();
+    const fn = sink(pool);
+    const text = 'insert into "e2e_sink" (idempotency_key) values ($1) on conflict do nothing';
+    await fn({ a: 1 }, ctx({ idempotencyKey: 'key-1' }), { table: 'e2e_sink' });
+    expect(pool.query).toHaveBeenCalledTimes(1);
+    expect(pool.query).toHaveBeenLastCalledWith(text, ['key-1']);
+    await fn({ a: 1 }, ctx({ idempotencyKey: 'key-1' }), { table: 'e2e_sink' });
+    expect(pool.query).toHaveBeenCalledTimes(2);
+    expect(pool.query).toHaveBeenLastCalledWith(text, ['key-1']);
+  });
+
+  it('builtins: pgIdempotent quotes schema.table per part', async () => {
+    const pool = fakePool();
+    await sink(pool)(1, ctx(), { table: 's.t' });
+    expect(pool.query).toHaveBeenCalledWith(
+      'insert into "s"."t" (idempotency_key) values ($1) on conflict do nothing',
+      ['k'],
+    );
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['non-string', 5],
+    ['empty', ''],
+    ['space', 'a b'],
+    ['injection', 't; drop table x'],
+    ['quote', 't"'],
+    ['leading digit', '1abc'],
+    ['three parts', 'a.b.c'],
+    ['leading dot', '.t'],
+    ['trailing dot', 't.'],
+    ['64 chars', 'a'.repeat(64)],
+    ['comment', 't--'],
+    ['nul', 't\u0000'],
+  ])('builtins: pgIdempotent rejects table %s with TypeError and no query', async (_n, table) => {
+    const pool = fakePool();
+    const params = (table === undefined ? {} : { table }) as never;
+    await expect(sink(pool)(1, ctx(), params)).rejects.toThrow(TypeError);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('builtins: pgIdempotent propagates a rejected query', async () => {
+    const pool = {
+      query: vi.fn(async () => {
+        throw new Error('db down');
+      }),
+    };
+    await expect(sink(pool as never)(1, ctx(), { table: 't' })).rejects.toThrow('db down');
+  });
+});
