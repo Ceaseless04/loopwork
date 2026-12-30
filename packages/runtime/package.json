@@ -17,6 +17,7 @@
     "test:pg": "vitest run --root ../.. --project pg --passWithNoTests packages/runtime/"
   },
   "dependencies": {
+    "@loopwork/engine": "workspace:*",
     "@loopwork/eventlog": "workspace:*",
     "pg": "^8.23.1"
   },

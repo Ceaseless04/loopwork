@@ -217,6 +217,9 @@ importers:
 
   packages/runtime:
     dependencies:
+      '@loopwork/engine':
+        specifier: workspace:*
+        version: link:../engine
       '@loopwork/eventlog':
         specifier: workspace:*
         version: link:../eventlog
