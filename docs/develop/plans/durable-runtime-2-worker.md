@@ -302,4 +302,5 @@ Depends on: T5. Advances: all (surface and bookkeeping).
 - D13 relies on the barrier order `getRun` -> `heartbeat` -> `executeRun` and on `executeRun` appending `RunStarted` before any other event; a future engine change that appends something else first (or a worker change that moves `getRun` after `heartbeat`) breaks the proof. T4's barrier-race scenarios pin both.
 - D12's `drain` mode drops a terminal event the engine decided just before the stop; the run is then resumed and finishes again (an item may be re-executed after a graceful stop; the log still has one `StepSucceeded` per item).
 - The in-memory queue double is a test device only; the parity contract (T2) runs against Postgres in CI, so a divergence fails there. Pg variants cannot run in this WSL (no usable Postgres) and are verified by the CI `pg` job.
+- Known limit: a graceful stop during a last-allowed retry attempt leaves a `StepStarted` with no outcome, so resume treats it as a crash and fails the run (same as kill -9); fixing it needs an engine change.
 - Slice 3 carry-forward: a gracefully stopped worker's `workers` row stays "alive" for `3 * heartbeat` (D19).
