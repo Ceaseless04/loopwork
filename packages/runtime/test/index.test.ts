@@ -9,6 +9,7 @@ describe('@loopwork/runtime public API', () => {
         'MIGRATIONS_DIR',
         'WorkerOptionsError',
         'claim',
+        'ensureWorker',
         'complete',
         'enqueue',
         'heartbeat',

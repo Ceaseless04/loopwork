@@ -37,6 +37,7 @@ export const EXPECTED_IDS = [
   'DR-6',
   'DR-7',
   'DR-8',
+  'DR-9',
   'DR-11',
 ];
 

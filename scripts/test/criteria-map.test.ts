@@ -59,8 +59,8 @@ describe('findUnmappedCriteria', () => {
 describe('criteria map of the repository', () => {
   it('expects SC-1..7, GM-1..9, WL-1..8 and EL-1..10', async () => {
     const { EXPECTED_IDS } = await load();
-    expect(EXPECTED_IDS).toHaveLength(56);
-    for (const id of ['DR-1', 'DR-2', 'DR-5', 'DR-6', 'DR-7', 'DR-8', 'DR-11']) expect(EXPECTED_IDS).toContain(id);
+    expect(EXPECTED_IDS).toHaveLength(57);
+    for (const id of ['DR-1', 'DR-2', 'DR-5', 'DR-6', 'DR-7', 'DR-8', 'DR-9', 'DR-11']) expect(EXPECTED_IDS).toContain(id);
     expect(EXPECTED_IDS).toContain('SC-7');
     expect(EXPECTED_IDS).toContain('EL-10');
     for (const id of ['EC-1', 'EC-2', 'EC-3', 'EC-4', 'EC-5', 'EC-6', 'EC-7', 'EC-8', 'EC-9', 'EC-10', 'EC-11', 'EC-12', 'EC-13', 'EC-14', 'EC-15']) expect(EXPECTED_IDS).toContain(id);
