@@ -34,8 +34,14 @@ describe('ensureWorker survival (no database)', () => {
       expect(code).toBe(0);
       expect(JSON.parse(readFileSync(resultFile, 'utf8'))).toEqual({ started: true });
       const end = performance.now() + 10_000;
-      while (!existsSync(pidFile) && performance.now() < end) await sleep(20);
-      pid = Number(readFileSync(pidFile, 'utf8'));
+      let n = 0;
+      // Wait for a complete pid: never signal pid 0 (the whole process group) or a partial read.
+      while (performance.now() < end && !(Number.isInteger(n) && n > 0)) {
+        n = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+        if (!(n > 0)) await sleep(20);
+      }
+      expect(Number.isInteger(n) && n > 0).toBe(true);
+      pid = n;
       expect(pid).not.toBe(child.pid);
       await sleep(500);
       expect(isAlive(pid)).toBe(true);

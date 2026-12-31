@@ -56,7 +56,7 @@ describe('ensureWorker (Postgres, real worker child)', () => {
       // Only the pid this test spawned, read from this schema's workers row; it must be gone before drop schema.
       const r = await pool.query<{ pid: number | null }>('select pid from workers');
       for (const { pid } of r.rows) {
-        if (pid === null) continue;
+        if (pid === null || !Number.isInteger(pid) || pid <= 0) continue;
         try {
           process.kill(pid, 'SIGTERM');
         } catch {

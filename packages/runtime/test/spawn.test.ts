@@ -34,8 +34,9 @@ async function readPid(file: string, ms = 10_000): Promise<number> {
   const end = performance.now() + ms;
   while (performance.now() < end) {
     if (existsSync(file)) {
-      const s = readFileSync(file, 'utf8');
-      if (s !== '') return Number(s);
+      const n = Number(readFileSync(file, 'utf8'));
+      // Never signal pid 0 or a partial read (kill(0) would hit the whole process group).
+      if (Number.isInteger(n) && n > 0) return n;
     }
     await sleep(20);
   }
@@ -70,6 +71,12 @@ describe('ensureWorker (stub pool, sleeper child)', () => {
     await expect(ensureWorker({ pool: none.pool, cmd: [process.execPath, sleeper, pidFile] })).resolves.toEqual({ started: true });
     const pid = track(await readPid(pidFile));
     expect(isAlive(pid)).toBe(true);
+    if (process.platform === 'linux') {
+      // detached: true makes the child its own process-group leader (pgrp, field 5 of /proc/<pid>/stat, equals its pid).
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const pgrp = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2]);
+      expect(pgrp).toBe(pid);
+    }
     expect(none.calls).toHaveLength(1);
     expect(none.calls[0]).toMatch(/workers/i);
 
