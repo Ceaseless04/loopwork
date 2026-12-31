@@ -50,6 +50,15 @@ const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener('abort', done, { once: true });
   });
 
+/** Settles with `p`, or with undefined at once when `signal` aborts; the abort listener never outlives the race. */
+const raceAbort = <T>(p: Promise<T>, signal: AbortSignal): Promise<T | undefined> =>
+  new Promise((resolve, reject) => {
+    const onAbort = (): void => resolve(undefined);
+    if (signal.aborted) resolve(undefined); // a listener added after abort never fires
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+
 const positive = (n: number) => Number.isFinite(n) && n > 0;
 
 export function runWorker(opts: RunWorkerOptions): Promise<void> {
@@ -105,14 +114,13 @@ export async function runWorkerWith(queue: WorkerQueue, opts: Omit<RunWorkerOpti
   if (signal.aborted) return;
   touch();
   const beat = setInterval(touch, heartbeatMs);
-  const aborted = new Promise<undefined>((resolve) => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
 
   try {
     while (!signal.aborted) {
       if (active.size < maxConcurrentRuns) {
         try {
           const pending = queue.claim({ workerId, leaseMs });
-          const claimed = await Promise.race([pending, aborted]);
+          const claimed = await raceAbort(pending, signal);
           if (signal.aborted) {
             // the abandoned claim may still land a job: hand it straight back
             pending.then((c) => c && queue.release({ runId: c.runId, workerId })).catch(() => {});
